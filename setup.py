@@ -1,0 +1,1 @@
+# (Facultatif) Script pour packager le projet ou le rendre installable via pip

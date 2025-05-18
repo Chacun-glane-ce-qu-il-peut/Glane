@@ -1,0 +1,1 @@
+# Point d'entrée principal (lancé par PyInstaller)

@@ -1,0 +1,1 @@
+# Pour que les tests soient détectables en package

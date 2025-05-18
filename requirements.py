@@ -1,0 +1,1 @@
+# Liste des dépendances (yt-dlp, module graphique, requests, tor, etc.)

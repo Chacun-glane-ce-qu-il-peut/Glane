@@ -1,0 +1,1 @@
+# Graphic Interface utilisateur (par exemple avec Tkinter)
