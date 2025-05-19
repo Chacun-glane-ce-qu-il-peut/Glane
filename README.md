@@ -26,7 +26,8 @@ Elle offre les fonctionnalités suivantes :
 
 EN
 
-A dedicated graphical interface for yt-dlp to simplify content downloading and add the ability to anonymize connections via the Tor network. It offers the following features:
+A dedicated graphical interface for yt-dlp to simplify content downloading and add the ability to anonymize connections via the Tor network. 
+It offers the following features:
 
 - **Choosing downloading options**  
     Choose options via a graphical interface (video URL, audio only or audio and video, quality, connection via Tor, etc.).
