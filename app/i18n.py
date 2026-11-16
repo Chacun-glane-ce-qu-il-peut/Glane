@@ -123,6 +123,10 @@ STRINGS = {
     # --- erreurs de téléchargement ---
     "err.tor_off": ("Tor n'est pas connecté. Active Tor puis réessaie (ce téléchargement a été demandé via Tor).",
                     "Tor is not connected. Enable Tor and retry (this download was requested through Tor)."),
+    "err.tor_blocked": ("{v} — {n} circuits Tor essayés : ce site bloque probablement les sorties Tor.",
+                        "{v} — tried {n} Tor circuits: this site probably blocks Tor exits."),
+    "search.tor_retry": ("Nouvel essai par un autre circuit Tor ({i}/{n})…",
+                         "Retrying through another Tor circuit ({i}/{n})…"),
     "err.ffmpeg": ("ffmpeg est introuvable : impossible de fusionner ou convertir.",
                    "ffmpeg not found: cannot merge or convert."),
     "err.encoder": ("Ce ffmpeg ne sait pas encoder en H.264 (libx264 absent).",

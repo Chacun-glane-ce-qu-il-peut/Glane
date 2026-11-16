@@ -142,6 +142,15 @@ class SettingsDialog(CTkToplevel):
     def on_appearance(self, value):
         self.settings.set("appearance", value)
         set_appearance_mode(value)
+        # Sous Windows, customtkinter cache un instant les fenêtres pour recolorer leur
+        # barre de titre, et celle-ci ne réapparaît pas toujours : on la réaffiche.
+        self.after(300, self.show)
+
+    def show(self):
+        if self.winfo_exists():
+            self.deiconify()
+            self.lift()
+            self.focus()
 
     def on_language(self, value):
         self.settings.set("language", value)

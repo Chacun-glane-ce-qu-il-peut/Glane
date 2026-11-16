@@ -83,7 +83,8 @@ class DownloadQueue:
     exemple si l'élément exige Tor et que Tor n'est pas connecté).
     """
 
-    def __init__(self, downloader, proxy_for, max_concurrent=lambda: 1, store_path=None):
+    def __init__(self, downloader, proxy_for, max_concurrent=lambda: 1, store_path=None, tor_attempts=4):
+        self.tor_attempts = tor_attempts
         self.downloader = downloader
         self.proxy_for = proxy_for
         self.max_concurrent = max_concurrent
@@ -218,12 +219,30 @@ class DownloadQueue:
             setattr(item, key, value)
         item.rev += 1
 
+    def _download(self, item):
+        """
+        Lance le téléchargement. Via Tor, un échec vient souvent de l'adresse de sortie
+        (refusée par le site) : proxy_for donne un nouveau circuit à chaque tentative.
+        """
+        attempts = self.tor_attempts if item.use_tor else 1
+        for attempt in range(1, attempts + 1):
+            proxy = self.proxy_for(item)
+            try:
+                return self.downloader.download(item, proxy, item.cancel_event,
+                                                lambda **fields: self._update(item, **fields))
+            except DownloadFailed as e:
+                if item.cancel_event.is_set():
+                    raise Cancelled() from None
+                if attempt == attempts:
+                    if attempts > 1:
+                        raise DownloadFailed(t("err.tor_blocked", v=e, n=attempts)) from e
+                    raise
+                log.info("Échec via Tor (%s), nouvel essai par un autre circuit", e)
+
     def _work(self, item):
         removed = False
         try:
-            proxy = self.proxy_for(item)
-            path = self.downloader.download(item, proxy, item.cancel_event,
-                                            lambda **fields: self._update(item, **fields))
+            path = self._download(item)
             item.filepath = path
             item.state = DONE
             item.progress = 1.0

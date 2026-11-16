@@ -14,6 +14,7 @@ from app.tor_proxy import TorError
 log = logging.getLogger(__name__)
 
 THUMBNAIL_CACHE_SIZE = 400
+TOR_ATTEMPTS = 4  # circuits Tor différents essayés avant d'abandonner
 
 
 class Controller:
@@ -42,7 +43,7 @@ class Controller:
         """
         if not item.use_tor:
             return None
-        proxy = self.tor_proxy.proxy_url
+        proxy = self.tor_proxy.new_circuit_url()  # un circuit (une IP de sortie) par tentative
         if not proxy:
             raise DownloadFailed(t("err.tor_off"))
         return proxy
@@ -51,11 +52,30 @@ class Controller:
     def event_on_click_search(self, url, playlist, token):
         self._thread(self._search, url, playlist, token)
 
+    def _get_infos(self, url, playlist, token):
+        """
+        Infos de la vidéo. Via Tor, beaucoup de sites refusent certaines adresses de
+        sortie ("Video unavailable", "Sign in to confirm...") : on réessaie alors par
+        d'autres circuits avant d'abandonner.
+        """
+        if not self.tor_proxy.running:
+            return self.downloader.get_infos(url, None, playlist), None
+        for attempt in range(1, TOR_ATTEMPTS + 1):
+            proxy = self.tor_proxy.new_circuit_url()
+            if not proxy:
+                raise DownloadFailed(t("err.tor_off"))
+            try:
+                return self.downloader.get_infos(url, proxy, playlist), proxy
+            except DownloadFailed as e:
+                if attempt == TOR_ATTEMPTS:
+                    raise DownloadFailed(t("err.tor_blocked", v=e, n=TOR_ATTEMPTS)) from e
+                self.gui.call(self.gui.set_search_text, t("search.tor_retry", i=attempt + 1, n=TOR_ATTEMPTS), token)
+
     def _search(self, url, playlist, token):
-        proxy = self.tor_proxy.proxy_url
+        proxy = None
         try:
             # Call the downloader to get video info
-            infos = self.downloader.get_infos(url, proxy, playlist)
+            infos, proxy = self._get_infos(url, playlist, token)
             filtered_infos = self.formatter.filter_infos(infos)  # Filter the info to keep only the needed ones
             if filtered_infos["type"] == "playlist" and not filtered_infos["entries"]:
                 raise DownloadFailed(t("search.empty_playlist"))
