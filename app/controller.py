@@ -1,88 +1,220 @@
-# Fait le lien entre le GUI et le Downloader
-import os, time
+# Fait le lien entre le GUI et le reste (Downloader, file d'attente, Tor, mises à jour)
+import logging
+import queue
+import threading
+import webbrowser
+
+from app import paths, updater
+from app.downloader import DownloadFailed
+from app.i18n import t
+from app.net import NetError
+from app.queue_manager import DownloadItem
+from app.tor_proxy import TorError
+
+log = logging.getLogger(__name__)
+
+THUMBNAIL_CACHE_SIZE = 400
+
 
 class Controller:
-    def __init__(self, gui, downloader, formatter, tor_proxy):
+    def __init__(self, gui, downloader, formatter, tor_proxy, download_queue, settings, app_updater):
         self.gui = gui
         self.downloader = downloader
         self.formatter = formatter
         self.tor_proxy = tor_proxy
+        self.queue = download_queue
+        self.settings = settings
+        self.updater = app_updater
 
-    
-    def event_on_click_search(self, tor_on): # on pourrait recuperer tor_on direct sur la gui (idem pour les methodes qui suivent)
-        # Get the URL from the GUI
-        url = self.gui.url_entry.get()
-        if not url:
-            self.gui.show_error("Please enter a valid URL.")
+        self.tor_wanted = False   # l'utilisateur a activé Tor et la connexion a réussi
+        self._thumbnails = {}     # (url, taille) -> image PIL
+        self._thumbnail_jobs = queue.Queue()
+        threading.Thread(target=self._thumbnail_worker, daemon=True, name="thumbnails").start()
+
+    def _thread(self, target, *args):
+        threading.Thread(target=target, args=args, daemon=True).start()
+
+    # ------------------------------------------------------------------ proxy
+    def proxy_for(self, item):
+        """
+        Proxy à utiliser pour un élément de la file. Un téléchargement demandé via
+        Tor ne repasse jamais en connexion directe : si Tor est arrêté, il échoue.
+        """
+        if not item.use_tor:
+            return None
+        proxy = self.tor_proxy.proxy_url
+        if not proxy:
+            raise DownloadFailed(t("err.tor_off"))
+        return proxy
+
+    # -------------------------------------------------------------- recherche
+    def event_on_click_search(self, url, playlist, token):
+        self._thread(self._search, url, playlist, token)
+
+    def _search(self, url, playlist, token):
+        proxy = self.tor_proxy.proxy_url
+        try:
+            # Call the downloader to get video info
+            infos = self.downloader.get_infos(url, proxy, playlist)
+            filtered_infos = self.formatter.filter_infos(infos)  # Filter the info to keep only the needed ones
+            if filtered_infos["type"] == "playlist" and not filtered_infos["entries"]:
+                raise DownloadFailed(t("search.empty_playlist"))
+            if filtered_infos["type"] == "video" and not filtered_infos["formats"]:
+                raise DownloadFailed(t("search.no_formats"))
+            tree = self.formatter.formate_formats(
+                filtered_infos,
+                simulate=lambda spec: self.downloader.simulate(infos, spec),
+                has_ffmpeg=self.downloader.has_ffmpeg())
+            if not tree.children:
+                raise DownloadFailed(t("search.no_formats"))
+        except DownloadFailed as e:
+            self.gui.call(self.gui.search_done, token, None, None, str(e) or t("search.failed"))
             return
-        
-        # Call the downloader to get video info
-        infos = self.downloader.get_infos(url, tor_on)
-        if not infos:
-            self.gui.show_error("Failed to retrieve video information.")
+        except Exception as e:
+            log.exception("Erreur inattendue pendant la recherche")
+            self.gui.call(self.gui.search_done, token, None, None, t("err.unknown", v=e))
             return
-        filtered_infos = self.formatter.filter_infos(infos) # Filter the info to keep only the needed ones
-        #print(filtered_infos)
-        image_bytes = self.downloader.get_image(filtered_infos['thumbnail'])  # Download the thumbnail image
-        filtered_infos['thumbnail'] = image_bytes # Replace the thumbnail URL with the image bytes
-        formated_infos = self.formatter.formate_infos(filtered_infos)  # Format the info for the GUI
-        self.gui.video_info = formated_infos  # pass the info to the GUI (should pass the filtered info, not the raw one)
+        filtered_infos["use_tor"] = bool(proxy)
+        self.gui.call(self.gui.search_done, token, filtered_infos, tree)
 
-        return formated_infos
-    
-    def event_on_closing(self):
-        # met en pause le telechargement si en cours
-        # stop le tor lancé par l'appli
-        if self.tor_proxy.tor_process is not None:
-            self.tor_proxy.stop()
+        # la miniature arrive après : elle ne retarde pas l'affichage des infos
+        if filtered_infos["thumbnail"]:
+            from app.gui import THUMBNAIL_SIZE
+            image = self._load_thumbnail(filtered_infos["thumbnail"], proxy, THUMBNAIL_SIZE)
+            if image is not None:
+                self.gui.call(self.gui.draw_video_thumbnail, image, token)
 
-    
-    def event_on_download(self):
-        # get the needed parameters
-        url = self.gui.url_entry.get()
-        selected_format = self.gui.selected_format
-        #audio_format = self.gui.video_info['formats'].children[0].children[-1].children[-1].format # backup format audio if selected_format is video without audio, DL both (best quality m4a acodec AAC if youtube)
-        tor_on = self.gui.tor_switch.get()
-        # call the downloader with parameters: need to verify if its downloading then add to playlist, else download
-        self.downloader.download(url, selected_format, self.progress_hook, self.pp_hook, tor_on)
-    
-    def event_on_tor_switch(self, tor_on):
-        #il faudrait deja verifié si tor est déjà lancé, si oui return
-        if tor_on:
-            tor_process = self.tor_proxy.start()
-            for line in tor_process.stdout:
-                self.gui.tor_info.configure(text = line.strip())
-                if "Bootstrapped 100%" in line:
-                    break
-            print("Tor démarré avec PID :", tor_process.pid)
-            #test la connexion tor et affiche l'IP de sortie
-            tor_ip = self.tor_proxy.test_tor_connexion()
-            self.gui.tor_info.configure(text = f"Connected to Tor, IP adress: {tor_ip}")
+    # ---------------------------------------------------------- téléchargement
+    def event_on_download(self, infos, spec):
+        """Ajoute la vidéo (ou toutes les vidéos de la playlist) à la file. Renvoie le nombre d'éléments."""
+        dest_dir = self.settings.download_dir
+        use_tor = bool(infos.get("use_tor")) or self.tor_proxy.running
+        if infos["type"] == "playlist":
+            items = [DownloadItem(entry["url"], entry["title"] or entry["url"], dict(spec), dest_dir,
+                                  use_tor=use_tor, thumbnail=entry["thumbnail"], duration=entry["duration"],
+                                  keep_title=True)
+                     for entry in infos["entries"]]
         else:
+            items = [DownloadItem(infos["url"], infos["title"], dict(spec), dest_dir, use_tor=use_tor,
+                                  thumbnail=infos["thumbnail"], duration=infos["duration"])]
+        self.queue.add(items)
+        return len(items)
+
+    def open_folder(self, item):
+        paths.open_in_file_manager(item.filepath or item.dest_dir)
+
+    def open_url(self, url):
+        webbrowser.open(url)
+
+    # -------------------------------------------------------------- miniatures
+    def _load_thumbnail(self, url, proxy, size):
+        key = (url, size)
+        if key in self._thumbnails:
+            return self._thumbnails[key]
+        data = self.downloader.get_image(url, proxy)
+        if not data:
+            return None
+        try:
+            image = self.formatter.formate_image(data, size)
+        except Exception as e:  # image illisible
+            log.info("Miniature illisible : %s", e)
+            return None
+        if len(self._thumbnails) >= THUMBNAIL_CACHE_SIZE:
+            self._thumbnails.pop(next(iter(self._thumbnails)))
+        self._thumbnails[key] = image
+        return image
+
+    def request_thumbnail(self, url, use_tor, size, callback):
+        """Charge une miniature en arrière-plan puis appelle callback(image) dans le thread du GUI."""
+        self._thumbnail_jobs.put((url, use_tor, size, callback))
+
+    def _thumbnail_worker(self):
+        while True:
+            url, use_tor, size, callback = self._thumbnail_jobs.get()
+            proxy = self.tor_proxy.proxy_url
+            if use_tor and not proxy:
+                continue  # pas de requête hors Tor pour un élément demandé via Tor
+            image = self._load_thumbnail(url, proxy if use_tor else None, size)
+            if image is not None:
+                self.gui.call(callback, image)
+
+    # -------------------------------------------------------------------- Tor
+    def event_on_tor_switch(self, tor_on):
+        self._thread(self._switch_tor, tor_on)
+
+    def _switch_tor(self, tor_on):
+        status = lambda message, state: self.gui.call(self.gui.set_tor_status, message, state)
+        if not tor_on:
+            self.tor_wanted = False
             self.tor_proxy.stop()
-            self.gui.tor_info.configure(text = "Tor disconnected.")
+            status(t("tor.off"), "off")
+            return
+        status(t("tor.starting"), "busy")
+        try:
+            self.tor_proxy.start(on_progress=lambda percent: status(t("tor.bootstrap", v=percent), "busy"))
+        except TorError as e:
+            status(str(e), "error")
+            return
+        # test la connexion tor et affiche l'IP de sortie
+        status(t("tor.checking"), "busy")
+        tor_ip = self.tor_proxy.test_tor_connexion()
+        self.tor_wanted = True
+        status(t("tor.on", v=tor_ip) if tor_ip else t("tor.on_unverified"), "on")
 
+    def watch_tor(self):
+        """Appelé régulièrement par le GUI : détecte un Tor qui s'est arrêté tout seul."""
+        if self.tor_wanted and not self.tor_proxy.running:
+            self.tor_wanted = False
+            self.tor_proxy.stop()
+            self.gui.set_tor_status(t("tor.stopped"), "error")
 
-    
-    def progress_hook(self, d):
-        if d['status'] == 'downloading':
-            total = d.get('total_bytes') or d.get('total_bytes_estimate') # total to download
-            downloaded = d.get('downloaded_bytes', 0) # 0 if downloaded_bytes doesnt exist yet
-            percent = d.get('percent') or downloaded / total * 100 # percent downloaded
-            
-            self.gui.progress_bar.set(percent/100) # percent/100: probress_bar take a float between 0 & 1
-            self.gui.progress_text.configure(text = f'Downloading: {self.formatter.formate_size(downloaded)} / {self.formatter.formate_size(total)} ({round(percent)}%)')
-        elif d['status'] == 'finished':
-            self.gui.progress_text.configure(text = 'Download complete')
-        elif d['status'] == 'postprocessing':
-            self.gui.progress_text.configure(text = 'Download complete, merging audio & video...')
-        elif d['status'] == 'completed':
-            self.gui.progress_text.configure(text = f'Done: {d.get('filepath')}')
+    # ---------------------------------------------------------- mises à jour
+    def versions_text(self):
+        return t("set.versions", app=self.settings.app_name, v=self.settings.version,
+                 y=updater.loaded_ytdlp_version())
 
-    # post processor hook
-    def pp_hook(self, d):
-        print(d['status'], d['postprocessor'])
-        if d['status'] == 'finished':
-            filepath = d['info_dict']['filepath']
-            now = time.time()
-            os.utime(filepath, (now, now)) #put mtime = now
+    def check_updates(self, manual=False, report=None):
+        """
+        Vérifie les mises à jour de l'appli et de yt-dlp en arrière-plan.
+        `report(message, ok)` reçoit le résultat (vérification manuelle depuis les réglages).
+        """
+        self._thread(self._check_updates, manual, report)
+
+    def _check_updates(self, manual, report):
+        proxy = self.tor_proxy.proxy_url
+        messages, ok = [], True
+        try:
+            app_update = self.updater.check_app(proxy)
+            if app_update:
+                self.gui.call(self.gui.show_app_update, app_update)
+                messages.append(t("upd.app", v=app_update["version"]))
+        except NetError as e:
+            log.info("Vérification de mise à jour de l'appli impossible : %s", e)
+            messages.append(t("upd.failed", v=e))
+            ok = False
+        try:
+            version = self.updater.check_ytdlp(proxy)
+            if version:
+                self.gui.call(self.gui.show_notice, t("upd.ytdlp_downloading", v=version), 0)
+                self.updater.install_ytdlp(version, proxy)
+                self.gui.call(self.gui.show_notice, t("upd.ytdlp_done", v=version), 20000)
+                messages.append(t("upd.ytdlp_done", v=version))
+        except (NetError, OSError) as e:
+            log.info("Mise à jour de yt-dlp impossible : %s", e)
+            self.gui.call(self.gui.clear_notice)
+            messages.append(t("upd.failed", v=e))
+            ok = False
+        if report:
+            self.gui.call(report, "\n".join(messages) or t("upd.none"), ok)
+
+    # -------------------------------------------------------------- fermeture
+    def start(self):
+        """Après la création de la fenêtre : vérification des mises à jour au démarrage."""
+        if self.settings.get("auto_update"):
+            self.check_updates()
+
+    def event_on_closing(self):
+        # met en pause les téléchargements en cours et enregistre la file
+        self.queue.shutdown(timeout=4.0)
+        # stop le tor lancé par l'appli
+        self.tor_proxy.stop()

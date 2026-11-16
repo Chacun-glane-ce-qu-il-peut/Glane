@@ -1,0 +1,92 @@
+# Tests de fetch_binaries.py (les releases GitHub sont simulées)
+import hashlib
+import io
+import zipfile
+
+import pytest
+
+import fetch_binaries
+
+
+def make_zip(files):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """Fausses releases : ffmpeg avec checksums.sha256, Deno avec un .sha256sum façon PowerShell."""
+    ffmpeg_zip = make_zip({
+        "ffmpeg-master-latest-win64-gpl-shared/bin/ffmpeg.exe": b"ffmpeg",
+        "ffmpeg-master-latest-win64-gpl-shared/bin/ffprobe.exe": b"ffprobe",
+        "ffmpeg-master-latest-win64-gpl-shared/bin/ffplay.exe": b"ffplay",
+        "ffmpeg-master-latest-win64-gpl-shared/bin/avcodec-62.dll": b"dll",
+        "ffmpeg-master-latest-win64-gpl-shared/LICENSE.txt": b"GPL",
+        "ffmpeg-master-latest-win64-gpl-shared/doc/ffmpeg.html": b"doc",
+        "../evil.exe": b"evil",
+    })
+    deno_zip = make_zip({"deno.exe": b"deno"})
+    sha = lambda data: hashlib.sha256(data).hexdigest()
+    files = {
+        "https://dl/ffmpeg-shared.zip": ffmpeg_zip,
+        "https://dl/checksums.sha256": (f"{'0' * 64}  ffmpeg-master-latest-linux64-gpl.tar.xz\n"
+                                         f"{sha(ffmpeg_zip)}  ffmpeg-master-latest-win64-gpl-shared.zip\n").encode(),
+        "https://dl/deno.zip": deno_zip,
+        "https://dl/deno.zip.sha256sum": (f"\r\nAlgorithm : SHA256\r\nHash      : {sha(deno_zip).upper()}\r\n"
+                                           "Path      : D:\\a\\deno\\deno-x86_64-pc-windows-msvc.zip\r\n").encode(),
+    }
+    releases = {
+        "yt-dlp/FFmpeg-Builds": {"tag_name": "latest", "assets": [
+            {"name": "ffmpeg-master-latest-linux64-gpl.tar.xz", "browser_download_url": "https://dl/linux"},
+            {"name": "ffmpeg-master-latest-win64-gpl-shared.zip", "browser_download_url": "https://dl/ffmpeg-shared.zip"},
+            {"name": "checksums.sha256", "browser_download_url": "https://dl/checksums.sha256"}]},
+        "denoland/deno": {"tag_name": "v2.5.0", "assets": [
+            {"name": "deno-x86_64-pc-windows-msvc.zip", "browser_download_url": "https://dl/deno.zip"},
+            {"name": "deno-x86_64-pc-windows-msvc.zip.sha256sum",
+             "browser_download_url": "https://dl/deno.zip.sha256sum"}]},
+    }
+    monkeypatch.setattr(fetch_binaries, "get_release", lambda source: releases[source["repo"]])
+    monkeypatch.setattr(fetch_binaries, "http_get", lambda url, accept=None: files[url])
+    return {"files": files, "releases": releases}
+
+
+def test_fetch_extracts_only_what_is_needed(github, tmp_path):
+    bin_dir = tmp_path / "bin"
+    results = fetch_binaries.fetch(str(bin_dir))
+    assert sorted(p.name for p in bin_dir.iterdir()) == [
+        "avcodec-62.dll", "deno.exe", "ffmpeg-LICENSE.txt", "ffmpeg.exe", "ffprobe.exe"]
+    assert (bin_dir / "ffmpeg.exe").read_bytes() == b"ffmpeg"
+    assert results["deno"] == ["deno.exe"]
+    assert not (tmp_path / "evil.exe").exists()  # rien n'est écrit hors de bin/
+
+
+def test_github_digest_is_used_when_present(github, tmp_path):
+    asset = github["releases"]["denoland/deno"]["assets"][0]
+    asset["digest"] = "sha256:" + hashlib.sha256(github["files"]["https://dl/deno.zip"]).hexdigest()
+    del github["files"]["https://dl/deno.zip.sha256sum"]  # plus besoin du fichier de somme de contrôle
+    fetch_binaries.fetch(str(tmp_path / "bin"))
+    assert (tmp_path / "bin" / "deno.exe").is_file()
+
+
+def test_wrong_checksum_is_rejected(github, tmp_path):
+    github["files"]["https://dl/deno.zip"] = make_zip({"deno.exe": b"autre chose"})
+    with pytest.raises(fetch_binaries.FetchError, match="empreinte incorrecte"):
+        fetch_binaries.fetch(str(tmp_path / "bin"))
+    assert not (tmp_path / "bin" / "deno.exe").exists()
+
+
+def test_missing_checksum_is_rejected(github, tmp_path):
+    github["releases"]["denoland/deno"]["assets"].pop()
+    with pytest.raises(fetch_binaries.FetchError, match="introuvable"):
+        fetch_binaries.fetch(str(tmp_path / "bin"))
+
+
+def test_static_build_is_used_as_fallback(github):
+    release = {"tag_name": "latest", "assets": [{"name": "ffmpeg-master-latest-win64-gpl.zip"}]}
+    asset = fetch_binaries.find_asset(release, fetch_binaries.SOURCES["ffmpeg"]["assets"])
+    assert asset["name"] == "ffmpeg-master-latest-win64-gpl.zip"
+    with pytest.raises(fetch_binaries.FetchError):
+        fetch_binaries.find_asset({"assets": []}, fetch_binaries.SOURCES["ffmpeg"]["assets"])

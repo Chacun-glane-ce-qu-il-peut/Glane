@@ -1,1 +1,215 @@
 # Module pour la vérification et la gestion des mises à jour
+#
+# Deux choses se mettent à jour séparément :
+#   1. l'appli elle-même : on regarde la dernière "release" du dépôt GitHub indiqué
+#      dans config/settings.json et on propose de la télécharger ;
+#   2. yt-dlp : les sites changent sans arrêt et yt-dlp sort une version toutes les
+#      quelques semaines. Pour ne pas devoir reconstruire l'exécutable à chaque fois,
+#      on télécharge la dernière version depuis PyPI dans le dossier utilisateur et
+#      on la charge à la place de celle embarquée au prochain démarrage.
+import hashlib
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import sys
+import zipfile
+from importlib import metadata
+
+from app import net, paths
+
+log = logging.getLogger(__name__)
+
+GITHUB_API = "https://api.github.com/repos/{repo}/releases/latest"
+PYPI_API = "https://pypi.org/pypi/{package}/json"
+PYPI_VERSION_API = "https://pypi.org/pypi/{package}/{version}/json"
+ALLOWED_DOWNLOAD_HOSTS = ("https://files.pythonhosted.org/",)
+
+
+def parse_version(text):
+    """'v1.2.3' ou '2026.10.26' -> (1, 2, 3) pour pouvoir comparer."""
+    return tuple(int(part) for part in re.findall(r"\d+", str(text or "")))
+
+
+def is_newer(candidate, current):
+    return parse_version(candidate) > parse_version(current)
+
+
+# ---------------------------------------------------------------- yt-dlp local
+def runtime_dir():
+    return paths.user_data_dir() / "runtime"
+
+
+def _read_current():
+    try:
+        with open(runtime_dir() / "current.json", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def bundled_ytdlp_version():
+    """Version de yt-dlp livrée avec l'appli, sans importer yt-dlp."""
+    try:
+        return metadata.version("yt-dlp")
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def activate_runtime():
+    """
+    À appeler au tout début de main(), avant le premier `import yt_dlp` : si une
+    version de yt-dlp plus récente que celle embarquée a été téléchargée, on met
+    son dossier en tête de sys.path pour que ce soit elle qui soit importée.
+    """
+    current = _read_current()
+    folder = runtime_dir() / str(current.get("folder", ""))
+    if not current.get("version") or not (folder / "yt_dlp" / "__init__.py").is_file():
+        return None
+    bundled = bundled_ytdlp_version()
+    if bundled and not is_newer(current["version"], bundled):
+        return None  # l'appli a été mise à jour depuis : sa version est plus récente
+    sys.path.insert(0, str(folder))
+    return current["version"]
+
+
+def load_ytdlp():
+    """
+    Importe yt-dlp (la version téléchargée si elle existe). Si cette version ne se
+    charge pas (téléchargement abîmé, incompatible avec l'exécutable...), on la
+    désactive et on revient à celle livrée avec l'appli : l'appli démarre toujours.
+    """
+    version = activate_runtime()
+    try:
+        import yt_dlp  # noqa: F401
+    except Exception:
+        if version is None:
+            raise
+        log.exception("yt-dlp %s inutilisable, retour à la version embarquée", version)
+        folder = str(runtime_dir() / str(_read_current().get("folder", "")))
+        sys.path[:] = [entry for entry in sys.path if entry != folder]
+        for name in [name for name in sys.modules if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")]:
+            del sys.modules[name]
+        try:
+            os.remove(runtime_dir() / "current.json")
+        except OSError:
+            pass
+        import yt_dlp  # noqa: F401
+        version = None
+    return version
+
+
+def loaded_ytdlp_version():
+    from yt_dlp.version import __version__
+    return __version__
+
+
+class Updater:
+    def __init__(self, settings):
+        self.settings = settings
+
+    # ------------------------------------------------------------- l'appli
+    def check_app(self, proxy=None):
+        """
+        Renvoie {'version', 'url', 'notes'} si une version plus récente de l'appli
+        est publiée sur GitHub, sinon None. Lève net.NetError si GitHub est injoignable.
+        """
+        repo = self.settings.app_info.get("github_repo")
+        if not repo:
+            return None
+        try:
+            release = net.http_get_json(GITHUB_API.format(repo=repo), proxy=proxy, timeout=15,
+                                        headers={"Accept": "application/vnd.github+json"})
+        except net.NetError as e:
+            if "HTTP Error 404" in str(e):  # aucune release publiée pour l'instant
+                return None
+            raise
+        tag = release.get("tag_name") or ""
+        if not is_newer(tag, self.settings.version):
+            return None
+        return {
+            "version": tag.lstrip("vV"),
+            "url": release.get("html_url") or f"https://github.com/{repo}/releases/latest",
+            "notes": release.get("body") or "",
+        }
+
+    # -------------------------------------------------------------- yt-dlp
+    def check_ytdlp(self, proxy=None):
+        """Version de yt-dlp disponible sur PyPI si elle est plus récente que celle chargée."""
+        data = net.http_get_json(PYPI_API.format(package="yt-dlp"), proxy=proxy, timeout=15)
+        latest = data.get("info", {}).get("version")
+        if latest and is_newer(latest, loaded_ytdlp_version()):
+            return latest
+        return None
+
+    def install_ytdlp(self, version, proxy=None):
+        """
+        Télécharge yt-dlp `version` (et le composant yt-dlp-ejs qui va avec) depuis
+        PyPI dans le dossier utilisateur. Pris en compte au prochain démarrage.
+        """
+        folder_name = f"yt-dlp-{version}"
+        target = runtime_dir() / folder_name
+        staging = runtime_dir() / f"{folder_name}.tmp"
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True, exist_ok=True)
+        try:
+            wheel = self._download_wheel("yt-dlp", version, proxy)
+            self._extract(wheel, staging)
+            ejs_version = self._required_ejs_version(wheel)
+            if ejs_version:
+                self._extract(self._download_wheel("yt-dlp-ejs", ejs_version, proxy), staging)
+            if not (staging / "yt_dlp" / "__init__.py").is_file():
+                raise net.NetError("invalid yt-dlp package")
+            shutil.rmtree(target, ignore_errors=True)
+            os.replace(staging, target)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+        with open(runtime_dir() / "current.json", "w", encoding="utf-8") as f:
+            json.dump({"version": version, "folder": folder_name}, f)
+        self._remove_old_versions(keep=folder_name)
+        log.info("yt-dlp %s installé dans %s", version, target)
+        return version
+
+    def _download_wheel(self, package, version, proxy):
+        """Télécharge le .whl (pur Python) d'un paquet et vérifie son empreinte SHA-256."""
+        data = net.http_get_json(PYPI_VERSION_API.format(package=package, version=version),
+                                 proxy=proxy, timeout=15)
+        for file in data.get("urls", []):
+            if file.get("packagetype") == "bdist_wheel" and file.get("filename", "").endswith("-none-any.whl"):
+                break
+        else:
+            raise net.NetError(f"no wheel found for {package} {version}")
+        if not str(file.get("url", "")).startswith(ALLOWED_DOWNLOAD_HOSTS):
+            raise net.NetError("unexpected download host")
+        content = net.http_get(file["url"], proxy=proxy, timeout=60)
+        if hashlib.sha256(content).hexdigest() != file.get("digests", {}).get("sha256"):
+            raise net.NetError(f"checksum mismatch for {package} {version}")
+        return content
+
+    def _extract(self, wheel, folder):
+        root = os.path.realpath(folder)
+        with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
+            for name in archive.namelist():
+                destination = os.path.realpath(os.path.join(root, name))
+                if not destination.startswith(root + os.sep):
+                    raise net.NetError("unsafe path in package")
+            archive.extractall(root)
+
+    def _required_ejs_version(self, wheel):
+        """Version de yt-dlp-ejs exigée par cette version de yt-dlp (lue dans METADATA)."""
+        with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
+            for name in archive.namelist():
+                if name.endswith(".dist-info/METADATA"):
+                    text = archive.read(name).decode("utf-8", "replace")
+                    match = re.search(r"^Requires-Dist: yt-dlp-ejs==([\w.]+)", text, re.M)
+                    return match.group(1) if match else None
+        return None
+
+    def _remove_old_versions(self, keep):
+        for entry in runtime_dir().iterdir():
+            if entry.is_dir() and entry.name != keep:
+                shutil.rmtree(entry, ignore_errors=True)

@@ -1,0 +1,11 @@
+# Dépendances de WebVidDL
+# "default" ajoute les composants recommandés par yt-dlp lui-même
+# (yt-dlp-ejs pour YouTube, mutagen pour les pochettes, requests, ...).
+yt-dlp[default]
+customtkinter
+Pillow
+anytree
+requests
+
+# Uniquement pour construire l'exécutable (python build.py)
+pyinstaller

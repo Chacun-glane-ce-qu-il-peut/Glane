@@ -1,68 +1,540 @@
 # Module qui encapsule l'utilisation de yt-dlp
-from yt_dlp import *
-from requests import get
+import copy
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from yt_dlp import YoutubeDL
+from yt_dlp.postprocessor import (
+    EmbedThumbnailPP,
+    FFmpegExtractAudioPP,
+    FFmpegMetadataPP,
+    FFmpegVideoRemuxerPP,
+)
+from yt_dlp.postprocessor.common import PostProcessor
+from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+from yt_dlp.utils import DownloadCancelled, Popen, PostProcessingError
+
+from app import net, paths, presets
+from app.i18n import t
+
+log = logging.getLogger(__name__)
+
+TEMP_DIR_NAME = ".webviddl-tmp"
+OUTPUT_TEMPLATE = "%(title).150B.%(ext)s"
+
+# nom du post-processeur yt-dlp -> étape affichée dans la file
+PP_STEPS = {
+    "Merger": "merge",
+    "ExtractAudio": "convert",
+    "VideoRemuxer": "remux",
+    "Metadata": "metadata",
+    "EmbedThumbnail": "thumbnail",
+    "MoveFiles": "finish",
+}
+
+
+class DownloadFailed(Exception):
+    """Erreur à afficher telle quelle à l'utilisateur."""
+
+
+class Cancelled(DownloadCancelled):
+    """Levée dans les hooks de yt-dlp pour interrompre proprement (pause / annulation)."""
+
+
+def clean_error(error):
+    """Message d'erreur yt-dlp sans couleurs ANSI ni préfixe 'ERROR:'."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", str(error)).strip()
+    text = re.sub(r"^(ERROR:\s*)+", "", text)
+    text = re.sub(r";? please report this issue on .*$", "", text, flags=re.S)
+    text = re.sub(r"\s*\(caused by .*\)\s*$", "", text, flags=re.S)
+    text = re.sub(r"\s+", " ", text)
+    return text or type(error).__name__
+
+
+class _Logger:
+    """Redirige les messages de yt-dlp vers le logging de l'appli (pas de print)."""
+
+    def debug(self, msg):
+        if not msg.startswith("[debug]"):
+            log.debug("%s", msg)
+
+    def info(self, msg):
+        log.debug("%s", msg)
+
+    def warning(self, msg):
+        log.warning("%s", clean_error(msg))
+
+    def error(self, msg):
+        log.error("%s", clean_error(msg))
+
+
+class _Tracker:
+    """Transforme les hooks de yt-dlp en une progression unique pour un élément de la file."""
+
+    def __init__(self, on_update, cancel_event):
+        self.on_update = on_update
+        self.cancel_event = cancel_event
+        self.sizes = []   # taille attendue de chaque fichier (vidéo, audio)
+        self.index = 0    # fichier en cours
+
+    def check_cancel(self):
+        if self.cancel_event.is_set():
+            raise Cancelled()
+
+    def set_formats(self, formats):
+        self.sizes = [f.get("filesize") or f.get("filesize_approx") for f in formats]
+        self.index = 0
+
+    def progress_hook(self, d):
+        self.check_cancel()
+        status = d.get("status")
+        count = max(1, len(self.sizes))
+        if status == "downloading":
+            current = d.get("downloaded_bytes") or 0
+            current_total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            if count > 1 and self.index < count and all(self.sizes):
+                sizes = list(self.sizes)
+                if current_total:
+                    sizes[self.index] = current_total
+                total = sum(sizes)
+                done = sum(sizes[:self.index]) + current
+            else:
+                total, done = current_total, current
+            progress = min(1.0, done / total) if total else None
+            speed = d.get("speed")
+            eta = (total - done) / speed if (speed and total) else d.get("eta")
+            self.on_update(phase="download", step="", progress=progress, downloaded=done, total=total,
+                           speed=speed, eta=eta, file_index=min(self.index + 1, count), file_count=count)
+        elif status == "finished":
+            if self.index < len(self.sizes):
+                self.sizes[self.index] = d.get("total_bytes") or d.get("downloaded_bytes") or self.sizes[self.index]
+            self.index += 1
+
+    def postprocessor_hook(self, d):
+        self.check_cancel()
+        step = PP_STEPS.get(d.get("postprocessor"))
+        if step and d.get("status") == "started":
+            self.on_update(phase="process", step=step, progress=None, speed=None, eta=None)
+
+    def processing(self, step, progress, eta=None):
+        self.on_update(phase="process", step=step, progress=progress, speed=None, eta=eta)
+
+
+class _PrepareJobPP(PostProcessor):
+    """
+    Exécuté juste après le choix des formats, avant le téléchargement :
+      - mémorise les formats choisis (pour reprendre exactement les mêmes après une pause)
+      - remonte le titre / la durée / la miniature à la file d'attente
+    """
+
+    def __init__(self, ydl, item, tracker):
+        super().__init__(ydl)
+        self.item = item
+        self.tracker = tracker
+
+    @classmethod
+    def pp_key(cls):
+        return "PrepareJob"
+
+    def run(self, info):
+        self.tracker.set_formats(info.get("requested_formats") or [info])
+        if info.get("playlist_index") is None:  # une seule vidéo (cas normal)
+            if info.get("format_id"):
+                self.item.format_id = str(info["format_id"])
+            updates = {"duration": info.get("duration") or self.item.duration}
+            if self.item.keep_title:
+                info["title"] = self.item.title  # sert aussi au nom du fichier
+            elif info.get("title"):
+                updates["title"] = info["title"]
+            if info.get("thumbnail") and not self.item.thumbnail:
+                updates["thumbnail"] = info["thumbnail"]
+            self.tracker.on_update(**updates)
+        return [], info
+
+
+class _CompatRecodePP(FFmpegPostProcessor):
+    """
+    Preset "MP4 (compatible)" : garantit H.264 + AAC dans un conteneur MP4.
+    Seuls les flux qui ne sont pas déjà au bon codec sont réencodés ; on lance
+    ffmpeg nous-mêmes pour afficher la progression et pouvoir l'interrompre.
+    """
+
+    def __init__(self, ydl, tracker):
+        super().__init__(ydl)
+        self.tracker = tracker
+
+    @classmethod
+    def pp_key(cls):
+        return "CompatRecode"
+
+    def probe(self, path, info):
+        """(codec vidéo, format de pixel, codec audio, durée) du fichier."""
+        try:
+            meta = self.get_metadata_object(path)
+        except Exception as e:  # ffprobe absent : on se fie aux infos de yt-dlp
+            log.warning("ffprobe indisponible (%s)", e)
+            vcodec, acodec = info.get("vcodec"), info.get("acodec")
+            return (None if vcodec == "none" else vcodec, None,
+                    None if acodec == "none" else acodec, info.get("duration"))
+        vcodec = pix_fmt = acodec = None
+        for stream in meta.get("streams", []):
+            if stream.get("codec_type") == "video" and not vcodec:
+                if (stream.get("disposition") or {}).get("attached_pic"):
+                    continue
+                vcodec, pix_fmt = stream.get("codec_name"), stream.get("pix_fmt")
+            elif stream.get("codec_type") == "audio" and not acodec:
+                acodec = stream.get("codec_name")
+        try:
+            duration = float(meta.get("format", {}).get("duration"))
+        except (TypeError, ValueError):
+            duration = info.get("duration")
+        return vcodec, pix_fmt, acodec, duration
+
+    def run(self, info):
+        path = info["filepath"]
+        vcodec, pix_fmt, acodec, duration = self.probe(path, info)
+        recode_video = bool(vcodec) and not (presets.is_h264(vcodec) and pix_fmt in (None, "yuv420p", "yuvj420p"))
+        recode_audio = bool(acodec) and not (presets.is_aac(acodec) or acodec == "mp3")
+        stem, ext = os.path.splitext(path)
+        if not recode_video and not recode_audio and ext.lower() == ".mp4":
+            return [], info
+
+        self.check_version()
+        output = f"{stem}.recode.mp4"
+        cmd = [self.executable, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-nostats",
+               "-progress", "pipe:1", "-i", self._ffmpeg_filename_argument(path),
+               "-map", "0:v:0?", "-map", "0:a:0?", "-dn", "-sn"]
+        if recode_video:
+            cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                    "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]
+        else:
+            cmd += ["-c:v", "copy"]
+        cmd += ["-c:a", "aac", "-b:a", "192k"] if recode_audio else ["-c:a", "copy"]
+        cmd += ["-movflags", "+faststart", self._ffmpeg_filename_argument(output)]
+        self.write_debug(f"ffmpeg command line: {cmd}")
+
+        step = "recode" if recode_video else ("convert" if recode_audio else "remux")
+        self.tracker.processing(step, 0.0 if duration else None)
+        started = time.time()
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as errors:
+            proc = Popen(cmd, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
+            try:
+                for line in proc.stdout:
+                    self.tracker.check_cancel()
+                    key, _, value = line.strip().partition("=")
+                    if key in ("out_time_us", "out_time_ms") and duration and value.lstrip("-").isdigit():
+                        progress = min(1.0, max(0.0, int(value) / 1_000_000 / duration))
+                        elapsed = time.time() - started
+                        eta = elapsed / progress * (1 - progress) if progress > 0.01 else None
+                        self.tracker.processing(step, progress, eta)
+                returncode = proc.wait()
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                _remove_file(output)
+                raise
+            errors.seek(0)
+            stderr = errors.read().strip()
+
+        if returncode != 0:
+            _remove_file(output)
+            if "Unknown encoder" in stderr:
+                raise PostProcessingError(t("err.encoder"))
+            raise PostProcessingError(t("err.recode", v=stderr.splitlines()[-1] if stderr else returncode))
+
+        new_path = f"{stem}.mp4"
+        os.replace(output, new_path)
+        if os.path.abspath(new_path) != os.path.abspath(path):
+            _remove_file(path)
+        info["filepath"] = new_path
+        info["ext"] = "mp4"
+        return [], info
+
+
+class _SafeEmbedThumbnailPP(EmbedThumbnailPP):
+    """Une miniature impossible à intégrer ne doit pas faire échouer le téléchargement."""
+
+    @classmethod
+    def pp_key(cls):
+        return "EmbedThumbnail"
+
+    def run(self, info):
+        try:
+            return super().run(info)
+        except DownloadCancelled:
+            raise
+        except Exception as e:
+            log.warning("Miniature non intégrée : %s", clean_error(e))
+            return [], info
+
+
+def _remove_file(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def temp_dir_for(dest_dir, item_id):
+    """Dossier des fichiers partiels d'un téléchargement (dans le dossier de destination)."""
+    return os.path.join(dest_dir, TEMP_DIR_NAME, item_id)
+
+
+def make_temp_dir(dest_dir, item_id):
+    """Crée le dossier des fichiers partiels (caché sous Windows, comme sous Linux / macOS)."""
+    folder = temp_dir_for(dest_dir, item_id)
+    os.makedirs(folder, exist_ok=True)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetFileAttributesW(os.path.join(dest_dir, TEMP_DIR_NAME), 0x02)  # caché
+        except Exception:
+            pass
+    return folder
+
+
+def remove_temp_dir(dest_dir, item_id):
+    """Supprime les fichiers partiels d'un téléchargement (et le dossier parent s'il est vide)."""
+    shutil.rmtree(temp_dir_for(dest_dir, item_id), ignore_errors=True)
+    try:
+        os.rmdir(os.path.join(dest_dir, TEMP_DIR_NAME))
+    except OSError:
+        pass
+
 
 class Downloader:
-    def __init__(self):
-        self.progression = 0
-        self.download_folder = "C:\\Users\\Pierre\\Downloads" # obtenu avec filedialog.askdirectory(title="Sélectionnez un dossier") (il faudrait que ce soit modifiable avec des options)
+    def __init__(self, settings):
+        self.settings = settings
+        self._sim_ydl = None
+        self._sim_lock = threading.Lock()
 
-    def download(self, url, format, progress_hook, pp_hook, tor_on):
-        # si le type est video & que l'abr est à 0, telecharge un autre fichier: le audio de meilleure qualité et fusionne les 2
-        if format['type'] == 'video' and format['abr'] == 0:
-            format['id'] = f"{format['id']}+bestaudio"
-        proxy = 'socks5://127.0.0.1:9050' if tor_on else None # tor proxy if activated
-        ydl_opts = {
-            'addmetadata': True,
-            'embed_metadata': True,
-            'format': format['id'],
-            'mergeoutputformat': format['ext'],
-            #'mtime': False,
-            'no_mtime': True,  # current date for the timestamp of the file: doesnt work, ffmpeg applies upload date anyways
-            'noplaylist': True,
-            'outtmpl': '%(title)s.%(ext)s',
-            'progress_hooks': [progress_hook],
-            'postprocessor_hooks': [pp_hook],
-            'proxy': proxy,
-            'paths': { 'home': self.download_folder },
-            'restrictfilenames': True, # restrict unsafe special characteres
-            #'ignoreerrors': True, #errors appear during search
-            'xattr_set_file_time': False, # pour désactiver la MAJ de la date via les xattrs
-            'use_server_date': False,
-        }
-        print(url, format, tor_on)
-        with YoutubeDL(ydl_opts) as ydl:
-            ydl.download([url])
-        
+    # ------------------------------------------------------------- options
+    def has_ffmpeg(self):
+        return bool(paths.find_ffmpeg())
 
-    def get_infos(self, url, tor_on):
-        proxy = 'socks5://127.0.0.1:9050' if tor_on else None # tor proxy if activated
-        ydl_opts = {
-            'proxy': proxy,  
-            'noplaylist': True,
-            'quiet': True,
-            'skip_download': True,
-            'force_generic_extractor': True
+    def base_opts(self, proxy=None):
+        """Options yt-dlp communes à la recherche et au téléchargement."""
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "noprogress": True,
+            "color": "no_color",
+            "logger": _Logger(),
+            "socket_timeout": 30,
+            **net.tls_opts(),
         }
-        
-        with YoutubeDL(ydl_opts) as ydl:
-            try:
-                info = ydl.extract_info(url, download=False)
-                return info
-            except Exception as e:
-                print(f"Error extracting info: {e}")
-                return None
-            
-    def get_image(self, url): #get thumbnail image from video URL
-        # On utilise requests pour télécharger l'image
+        if proxy:  # None = connexion directe (ou proxy système)
+            opts["proxy"] = proxy
+        ffmpeg = paths.find_ffmpeg()
+        if ffmpeg:
+            opts["ffmpeg_location"] = ffmpeg
+        runtimes = paths.find_js_runtimes()
+        if runtimes:  # nécessaires à yt-dlp pour YouTube
+            opts["js_runtimes"] = {name: {"path": path} for name, path in runtimes.items()}
+        return opts
+
+    # ------------------------------------------------------------ recherche
+    def get_infos(self, url, proxy=None, playlist=False):
+        """
+        Récupère les infos d'une vidéo, ou d'une playlist (extraction "à plat" :
+        on liste seulement les vidéos, sans interroger chacune d'elles).
+        """
+        opts = self.base_opts(proxy)
+        opts.update({
+            "noplaylist": not playlist,
+            "extract_flat": "in_playlist",
+            "skip_download": True,
+        })
         try:
-            response = get(url)
-            if response.status_code == 200: # Vérification du code de statut HTTP
-                return response.content # on va peut etre conserver l'image dans downloader pour la mettre dans les metadonnées du fichier telechargé
-            else:
-                print(f"Error downloading image: {response.status_code}")
-                return None
+            with YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                if info is None:
+                    raise DownloadFailed(t("search.failed"))
+                return info
+        except DownloadFailed:
+            raise
         except Exception as e:
-            print(f"Error downloading image: {e}")
+            log.info("Recherche échouée pour %s : %s", url, e)
+            raise DownloadFailed(clean_error(e)) from e
+
+    def simulate(self, info, spec):
+        """
+        Formats que yt-dlp choisirait pour cette spec, sans rien télécharger
+        (sert à estimer la taille et à savoir si un réencodage sera nécessaire).
+        """
+        options = presets.format_options(spec)
+        with self._sim_lock:
+            if self._sim_ydl is None:
+                self._sim_ydl = YoutubeDL({"quiet": True, "no_warnings": True, "logger": net._Quiet()})
+            ydl = self._sim_ydl
+            ydl.params["format"] = options["format"]
+            ydl.params["format_sort"] = options["format_sort"]
+            ydl.params["merge_output_format"] = options.get("merge_output_format")
+            try:
+                ydl.format_selector = ydl.build_format_selector(options["format"])
+                candidate = copy.deepcopy(info)
+                candidate.pop("requested_formats", None)  # sélection de la recherche initiale
+                result = ydl.process_video_result(candidate, download=False)
+            except Exception:
+                return None
+        if not result:
             return None
-        
+        return result.get("requested_formats") or [result]
+
+    def get_image(self, url, proxy=None):
+        """Télécharge une miniature (par le même proxy que le reste : pas de fuite hors Tor)."""
+        try:
+            return net.http_get(url, proxy=proxy, timeout=15, max_bytes=16 * 1024 * 1024)
+        except net.NetError as e:
+            log.info("Miniature indisponible : %s", e)
+            return None
+
+    # -------------------------------------------------------- téléchargement
+    def download(self, item, proxy, cancel_event, on_update):
+        """
+        Télécharge un élément de la file et renvoie le chemin du fichier final.
+
+        - `cancel_event` : quand il est levé, le téléchargement s'arrête au prochain
+          hook (exception Cancelled). Les fichiers partiels restent dans le dossier
+          temporaire de l'élément : relancer download() reprend où on en était.
+        - `on_update(**champs)` : appelé pour mettre à jour la progression.
+        """
+        spec = item.spec
+        if not self.has_ffmpeg() and spec["preset"] not in ("direct", "original"):
+            raise DownloadFailed(t("err.ffmpeg"))
+
+        tracker = _Tracker(on_update, cancel_event)
+        try:
+            temp_dir = make_temp_dir(item.dest_dir, item.id)
+        except OSError as e:
+            raise DownloadFailed(clean_error(e)) from e
+
+        on_update(phase="extract", step="", progress=None, speed=None, eta=None)
+        try:
+            info = self._run(item, proxy, tracker, temp_dir, pinned=bool(item.format_id))
+        except DownloadFailed as e:
+            # Les formats mémorisés avant la pause n'existent plus : on en rechoisit
+            if not (item.format_id and "format is not available" in str(e).lower()):
+                raise
+            item.format_id = None
+            info = self._run(item, proxy, tracker, temp_dir, pinned=False)
+
+        final_path = self._collect_result(info, item.dest_dir)
+        remove_temp_dir(item.dest_dir, item.id)
+        return final_path
+
+    def _run(self, item, proxy, tracker, temp_dir, pinned):
+        spec = item.spec
+        options = presets.format_options(spec)
+        final_ext = presets.target_ext(spec)
+        opts = self.base_opts(proxy)
+        opts.update({
+            "format": item.format_id if pinned else options["format"],
+            "format_sort": [] if pinned else options["format_sort"],
+            # Tout se passe dans le dossier temporaire de l'élément : aucun risque de
+            # collision avec les fichiers de l'utilisateur ou un autre téléchargement.
+            "paths": {"home": temp_dir},
+            "outtmpl": {"default": OUTPUT_TEMPLATE},
+            "windowsfilenames": True,   # noms valides partout, en gardant les accents
+            "noplaylist": True,
+            "continuedl": True,         # reprend les fichiers .part
+            "updatetime": False,        # date du fichier = date du téléchargement
+            "retries": 10,
+            "fragment_retries": 10,
+            "progress_hooks": [tracker.progress_hook],
+            "postprocessor_hooks": [tracker.postprocessor_hook],
+        })
+        if options.get("merge_output_format"):
+            opts["merge_output_format"] = options["merge_output_format"]
+        if final_ext:
+            opts["final_ext"] = final_ext
+        embed_thumbnail = self._can_embed_thumbnail(spec)
+        if embed_thumbnail:
+            opts["writethumbnail"] = True
+
+        try:
+            with YoutubeDL(opts) as ydl:
+                ydl.add_post_processor(_PrepareJobPP(ydl, item, tracker), when="video")
+                for pp in self._postprocessors(ydl, spec, tracker, embed_thumbnail):
+                    ydl.add_post_processor(pp, when="post_process")
+                info = ydl.extract_info(item.url, download=True)
+                tracker.check_cancel()
+        except DownloadCancelled:
+            raise Cancelled() from None
+        except Exception as e:
+            if tracker.cancel_event.is_set():
+                raise Cancelled() from None
+            log.info("Téléchargement échoué pour %s : %s", item.url, e)
+            raise DownloadFailed(clean_error(e)) from e
+        if not info:
+            raise DownloadFailed(t("err.no_file"))
+        return info
+
+    def _can_embed_thumbnail(self, spec):
+        if not self.settings.get("embed_thumbnail") or not self.has_ffmpeg():
+            return False
+        ext = presets.target_ext(spec)
+        if ext not in presets.THUMBNAIL_EXTS:
+            return False
+        if ext in presets.THUMBNAIL_NEEDS_MUTAGEN:
+            try:
+                import mutagen  # noqa: F401
+            except ImportError:
+                return False
+        return True
+
+    def _postprocessors(self, ydl, spec, tracker, embed_thumbnail):
+        """Post-traitements ffmpeg, dans l'ordre où ils doivent s'exécuter."""
+        if not self.has_ffmpeg():
+            return []
+        pps = []
+        preset = spec["preset"]
+        if spec["kind"] == "audio":
+            codec = "best" if preset == "original" else preset
+            pps.append(FFmpegExtractAudioPP(ydl, preferredcodec=codec,
+                                            preferredquality=presets.audio_quality(spec)))
+        elif preset == "mp4":
+            pps.append(_CompatRecodePP(ydl, tracker))
+        elif preset == "mkv":
+            pps.append(FFmpegVideoRemuxerPP(ydl, preferedformat="mkv"))
+        if self.settings.get("embed_metadata"):
+            pps.append(FFmpegMetadataPP(ydl, add_metadata=True, add_chapters=True))
+        if embed_thumbnail:
+            pps.append(_SafeEmbedThumbnailPP(ydl, already_have_thumbnail=False))
+        return pps
+
+    def _collect_result(self, info, dest_dir):
+        """Déplace le(s) fichier(s) terminé(s) vers le dossier de destination."""
+        videos = [info]
+        if info.get("_type") == "playlist":
+            videos = [entry for entry in (info.get("entries") or []) if entry]
+        final_paths = []
+        for video in videos:
+            for download in video.get("requested_downloads") or []:
+                path = download.get("filepath")
+                if path and os.path.isfile(path):
+                    final_paths.append(self._move_unique(path, dest_dir))
+        if not final_paths:
+            raise DownloadFailed(t("err.no_file"))
+        return final_paths[-1]
+
+    def _move_unique(self, source, dest_dir):
+        """Déplace sans jamais écraser : "Titre (2).mp4" si "Titre.mp4" existe déjà."""
+        stem, ext = os.path.splitext(os.path.basename(source))
+        target = os.path.join(dest_dir, stem + ext)
+        n = 2
+        while os.path.exists(target):
+            target = os.path.join(dest_dir, f"{stem} ({n}){ext}")
+            n += 1
+        try:
+            shutil.move(source, target)
+        except OSError as e:
+            raise DownloadFailed(clean_error(e)) from e
+        return target

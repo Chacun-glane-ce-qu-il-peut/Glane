@@ -1,324 +1,699 @@
 # Graphic User Interface (avec customTkinter)
-from customtkinter import *
-import threading
+import logging
+import queue
+import sys
 
+from customtkinter import (
+    CTk,
+    CTkButton,
+    CTkCheckBox,
+    CTkComboBox,
+    CTkEntry,
+    CTkFrame,
+    CTkImage,
+    CTkLabel,
+    CTkProgressBar,
+    CTkSwitch,
+    filedialog,
+    set_appearance_mode,
+    set_default_color_theme,
+)
+from customtkinter.windows.widgets.scaling import ScalingTracker
 
-#reecrire en classes le plus tot possible: passer en parametres les formats dispos
-#pour créer l'interface du choix des options etc
-#récupérer les métadonnées comme la miniature, le titre, la date d'upload, l'uploader
-#que l'on affichera une fois le premier bouton cliqué (et faire en sorte que ca affiche
-#le deuxieme bouton, celui de telechargement)
+from app import icons, paths, theme
+from app.gui_queue import QueuePanel
+from app.gui_settings import SettingsDialog
+from app.i18n import t
+from app.queue_manager import ACTIVE, DONE, ERROR, PAUSED, QUEUED
+
+log = logging.getLogger(__name__)
+
+MAIN_WIDTH = 720        # largeur de la partie principale
+QUEUE_WIDTH = 500       # largeur du panneau des téléchargements à l'ouverture
+HEIGHT = 670
+PAD = 22                # marge gauche / droite
+THUMBNAIL_SIZE = (304, 171)  # 16:9
+
 
 class GUI:
-    def __init__(self):
+    def __init__(self, settings, formatter):
+        self.settings = settings
+        self.formatter = formatter
+        self.controller = None  # Will be set later
 
         ### INITIALIZE GUI ###
-        self.image = None  # Will hold the video thumbnail image #peut etre pas le laisser en global, utiliser la valeur de retour de get_infos dans le controller
-        self.root = CTk()
-        self.root.geometry("700x600") # dimensions fixed
-        self.root.title("WebVidDL")
-        self.root.resizable(False, False) #resizable(x, y)
-        self.controller = None  # Will be set later
+        set_appearance_mode(settings.get("appearance"))
+        set_default_color_theme("blue")
+        self.root = CTk(fg_color=theme.BG)
+        self.root.title(settings.app_name)
         # Associer WM_DELETE_WINDOW à une méthode de nettoyage
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
-        self.video_info = None #peut etre pas le laisser en global, utiliser la valeur de retour de get_infos dans le controller
-        self.selected_format = None # format_id is the id of the format selected corresponding to the options
+        self.set_window_icon()
+
+        self.video_info = None       # infos de la dernière recherche
+        self.tree = None             # arbre type -> format -> qualité
+        self.selected_leaf = None    # feuille (qualité) choisie : porte la spec du téléchargement
+        self.search_token = 0        # pour ignorer le résultat d'une recherche dépassée
+        self.searching = False
+        self.tor_busy = False
+        self.queue_visible = False
+        self.app_update = None
+        self.notice = None           # message temporaire de la barre d'état
+        self._ui_calls = queue.Queue()
+        self._flash_job = None
+        self._closing = False
+
         self.create_widgets()  # Create the GUI widgets
-        self.place_url_search_tor()  # Place the URL entry, search button and tor switch
-        #self.bind_events()  # Bind mouse hover events to the widgets
-        
-        set_appearance_mode("system")
+        self.show_page("empty")
+        self.set_options_enabled(False)
+        self.set_queue_visible(bool(settings.get("show_queue")), remember=False)
+        self.root.after(30, self.process_ui_calls)
+        self.root.after(300, self.tick)
 
-
+    # ------------------------------------------------------------------
+    # Création des widgets
+    # ------------------------------------------------------------------
     def create_widgets(self):
-        self.video_thumbnail = CTkLabel(master = self.root, width=345, height=200, fg_color="grey", image = None, text="") # corner_radius=20
-        self.video_title = CTkLabel(master = self.root, text="Title:", text_color="black", wraplength=280)
-        self.video_uploader = CTkLabel(master = self.root, text="Uploader:", text_color="black", wraplength=280)
-        self.video_duration = CTkLabel(master = self.root, text="Duration:", text_color="black", wraplength=280)
-        self.video_date = CTkLabel(master = self.root, text="Date:", text_color="black", wraplength=280)
-        self.file_size = CTkLabel(master = self.root, text="File size:", text_color="black", wraplength=280)
+        self.root.grid_rowconfigure(0, weight=1)
+        self.root.grid_columnconfigure(0, weight=0, minsize=0)
+        self.root.grid_columnconfigure(1, weight=1)
 
-        #need to see the file size depending on the format and quality selected
+        self.main = CTkFrame(self.root, fg_color="transparent", width=MAIN_WIDTH, corner_radius=0)
+        self.main.grid(row=0, column=0, sticky="nsew")
+        self.main.grid_propagate(False)
+        self.main.grid_columnconfigure(0, weight=1)
+        self.main.grid_rowconfigure(6, weight=1)  # espace libre avant le pied de page
 
-        self.tor_switch = CTkSwitch(master = self.root, text="Tor", command=self.on_tor_switch)
-        self.tor_info = CTkLabel(master = self.root, text = "Tor disconnected.", width=600, height=15)
+        self.create_header()
+        self.create_preview()
+        self.create_url_bar()
+        self.create_options()
+        self.create_footer()
 
-        self.tor_toast = CTkLabel(
-            master=self.root,
-            text="Info sur le mode Tor",
-            corner_radius=10,
-            fg_color="gray75",
-            text_color="black",
-            padx=10,
-            pady=5,
-            width=30 #doesnt change anything idk why
-        )
+        self.queue_panel = QueuePanel(self.root, self)
 
-        self.url_entry = CTkEntry(master = self.root, 
-                                placeholder_text = "https://www.youtube.com/watch?v=dQw4w9WgXcQ", 
-                                width = 450, 
-                                height = 50, 
-                                corner_radius=30, 
-                                border_width=1.5)
+    def create_header(self):
+        header = CTkFrame(self.main, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", padx=PAD, pady=(16, 12))
+        header.grid_columnconfigure(1, weight=1)
 
-        #search button : init research of the URL video & if url is not a video return an error message else return the metadata & DL options
-        self.search_button = CTkButton(master = self.root,
-                                        text = "Search",
-                                        width = 70,
-                                        height = 48,
-                                        corner_radius=30,
-                                        command = self.on_click_search)
+        logo = CTkImage(light_image=icons.app_icon(128), dark_image=icons.app_icon(128), size=(32, 32))
+        CTkLabel(header, text="", image=logo).grid(row=0, column=0, padx=(0, 10))
+        CTkLabel(header, text=self.settings.app_name, font=theme.font(22, bold=True),
+                 text_color=theme.TEXT, anchor="w").grid(row=0, column=1, sticky="w")
 
-        self.select_dl_options = CTkLabel(master = self.root, text="Select download options:", text_color="black")
+        self.settings_button = CTkButton(
+            header, text="", image=icons.icon("settings", 20), width=38, height=38, corner_radius=19,
+            fg_color="transparent", hover_color=theme.HOVER, command=self.open_settings)
+        self.settings_button.grid(row=0, column=2, padx=(0, 6))
 
-        #Select audio/video
-        self.choose_audio_video = CTkComboBox(master = self.root, 
-                                            values = ["Video", "Audio"],
-                                            state = "readonly",
-                                            width = 130,
-                                            command=self.update_format_options) # need to update quality too
-                                            
-        self.choose_audio_video.set("Video/Audio") #placeholder
+        # bouton qui affiche / cache la liste des téléchargements
+        self.queue_button = CTkButton(
+            header, text=t("btn.downloads"), image=icons.icon("list", 18), compound="left",
+            height=38, corner_radius=19, fg_color="transparent", hover_color=theme.HOVER,
+            border_width=1, border_color=theme.CARD_BORDER, text_color=theme.TEXT,
+            font=theme.font(13), command=self.toggle_queue)
+        self.queue_button.grid(row=0, column=3)
 
-        #Select format
-        self.choose_format = CTkComboBox(master = self.root,
-                                    values = ["mp4", "mkv"],
-                                    state = "readonly",
-                                    width = 130,
-                                    command=self.update_quality_options) # file's format : depends on the choice audio/video
-        self.choose_format.set("Format") #placeholder
+    def create_preview(self):
+        """Carte du haut : accueil, recherche en cours, erreur ou infos de la vidéo."""
+        self.card = CTkFrame(self.main, fg_color=theme.CARD, corner_radius=16, border_width=1,
+                             border_color=theme.CARD_BORDER, height=THUMBNAIL_SIZE[1] + 42)
+        self.card.grid(row=1, column=0, sticky="ew", padx=PAD)
+        self.card.grid_propagate(False)
+        self.card.grid_rowconfigure(0, weight=1)
+        self.card.grid_columnconfigure(0, weight=1)
+        self.pages = {}
 
-        #Select quality
-        self.choose_quality = CTkComboBox(master = self.root,
-                                        values = [],
-                                        state = "readonly",
-                                        width=130,
-                                        command=self.update_selected_file) # file's quality : depends on the choice audio/video & format
+        # --- accueil ---
+        page = self.pages["empty"] = CTkFrame(self.card, fg_color="transparent")
+        CTkLabel(page, text="", image=icons.icon("download", 44, *theme.ACCENT)).pack(pady=(0, 10))
+        CTkLabel(page, text=t("app.tagline"), font=theme.font(16, bold=True), text_color=theme.TEXT).pack()
+        CTkLabel(page, text=t("app.sites"), font=theme.font(12), text_color=theme.MUTED).pack(pady=(4, 0))
 
-        self.download_button = CTkButton(master = self.root,
-                                        text = "Download",
-                                        width = 70,
-                                        height = 48,
-                                        corner_radius=30,
-                                        command = self.on_click_download)
+        # --- recherche en cours (while searching video) ---
+        page = self.pages["search"] = CTkFrame(self.card, fg_color="transparent")
+        self.progress_search = CTkProgressBar(page, width=380, height=8, mode="indeterminate",
+                                              fg_color=theme.TRACK)
+        self.progress_search.pack(pady=(0, 14))
+        self.text_search = CTkLabel(page, text=t("search.running"), font=theme.font(13),
+                                    text_color=theme.MUTED)
+        self.text_search.pack()
 
-        self.progress_bar = CTkProgressBar(master = self.root, width=650, height=20)
+        # --- erreur ---
+        page = self.pages["error"] = CTkFrame(self.card, fg_color="transparent")
+        CTkLabel(page, text="", image=icons.icon("warning", 36, *theme.ERROR)).pack(pady=(0, 10))
+        self.error_label = CTkLabel(page, text="", font=theme.font(13), text_color=theme.ERROR,
+                                    wraplength=MAIN_WIDTH - 2 * PAD - 80, justify="center")
+        self.error_label.pack()
 
-        #while searching video
-        self.progress_search = CTkProgressBar(master = self.root, width=600, height=15, determinate_speed=1)
-        self.text_search = CTkLabel(master = self.root, text = "Searching video infos..", width=600, height=15)
+        # --- résultat : miniature à gauche, infos à droite ---
+        page = self.pages["result"] = CTkFrame(self.card, fg_color="transparent")
+        page.grid_columnconfigure(1, weight=1)
+        page.grid_rowconfigure(0, weight=1)
+        self.video_thumbnail = CTkLabel(page, text="", image=icons.placeholder(THUMBNAIL_SIZE, radius=10),
+                                        width=THUMBNAIL_SIZE[0], height=THUMBNAIL_SIZE[1])
+        self.video_thumbnail.grid(row=0, column=0, padx=(0, 18))
 
-        #label to show the percentage of download and the quantity of data downloaded over the total
-        self.progress_text = CTkLabel(master = self.root, text="", text_color="black", fg_color="transparent")
+        infos = CTkFrame(page, fg_color="transparent")
+        infos.grid(row=0, column=1, sticky="nsew")
+        info_width = MAIN_WIDTH - 2 * PAD - THUMBNAIL_SIZE[0] - 18 - 44
+        self.info_width = info_width
+        self.video_title = CTkLabel(infos, text="", font=theme.font(15, bold=True), text_color=theme.TEXT,
+                                    wraplength=info_width, justify="left", anchor="w")
+        self.video_title.pack(anchor="w", pady=(2, 8))
+        self.video_uploader = self.info_label(infos)
+        self.video_duration = self.info_label(infos)
+        self.video_date = self.info_label(infos)
+        # need to see the file size depending on the format and quality selected
+        self.file_size = CTkLabel(infos, text="", font=theme.font(13, bold=True),
+                                  text_color=theme.ACCENT_TEXT, anchor="w")
+        self.file_size.pack(anchor="w", side="bottom", pady=(0, 2))
 
-    
-    # At initialization url, search button and tor switch are visible
-    def place_url_search_tor(self):
-        # Place the URL entry and search button in the GUI
-        self.url_entry.place(relx = 0.5, rely = 0.51, anchor = "center")
-        self.search_button.place(relx = 0.90, rely = 0.51, anchor = "center")
+    def info_label(self, master):
+        label = CTkLabel(master, text="", font=theme.font(13), text_color=theme.MUTED, anchor="w", height=22)
+        label.pack(anchor="w")
+        return label
 
-        # Place the TOR switch
-        self.tor_switch.place(relx = 0.044, rely = 0.51, anchor="w")
-        #Place tor info 
-        self.tor_info.place(relx=0.5, rely = 0.58, anchor="center")
-        
+    def create_url_bar(self):
+        bar = CTkFrame(self.main, fg_color="transparent")
+        bar.grid(row=2, column=0, sticky="ew", padx=PAD, pady=(18, 0))
+        bar.grid_columnconfigure(1, weight=1)
 
+        self.tor_switch = CTkSwitch(bar, text=t("tor.label"), command=self.on_tor_switch, width=70,
+                                    font=theme.font(13), text_color=theme.TEXT)
+        self.tor_switch.grid(row=0, column=0, padx=(0, 12))
 
-    # After search button is clicked, video infos, thumbnail and download options are visible
-    def place_infos_formats(self):
-        # Place the video information labels in the GUI
-        self.video_title.place(relx=0.58, rely=0.10, anchor="w")
-        self.video_uploader.place(relx=0.58, rely=0.16, anchor="w")
-        self.video_duration.place(relx=0.58, rely=0.22, anchor="w")
-        self.video_date.place(relx=0.58, rely=0.28, anchor="w")
-        self.file_size.place(relx=0.58, rely=0.34, anchor="w")
+        self.url_entry = CTkEntry(bar, placeholder_text=t("url.placeholder"), height=48, corner_radius=24,
+                                  border_width=1.5, border_color=theme.CARD_BORDER, fg_color=theme.CARD,
+                                  text_color=theme.TEXT, font=theme.font(14))
+        self.url_entry.grid(row=0, column=1, sticky="ew")
+        self.url_entry.bind("<Return>", lambda event: self.on_click_search())
 
-        # Place the video thumbnail
-        self.video_thumbnail.place(relx=0.29, rely=0.22, anchor="center")
+        # search button : init research of the URL video & if url is not a video return an error message
+        # else return the metadata & DL options
+        self.search_button = CTkButton(bar, text=t("btn.search"), image=icons.icon("search", 18, "#ffffff", "#ffffff"),
+                                       compound="left", width=128, height=48, corner_radius=24,
+                                       font=theme.font(14, bold=True), command=self.on_click_search)
+        self.search_button.grid(row=0, column=2, padx=(10, 0))
 
-        #Place the formats and quality options
-        self.select_dl_options.place(relx=0.044, rely=0.67, anchor="w")
-        self.choose_audio_video.place(relx=0.044, rely=0.76, anchor="w")
-        self.choose_format.place(relx=0.3, rely=0.76, anchor="w")
-        self.choose_quality.place(relx=0.556, rely=0.76, anchor="w")
+        under = CTkFrame(self.main, fg_color="transparent")
+        under.grid(row=3, column=0, sticky="ew", padx=PAD, pady=(8, 0))
+        under.grid_columnconfigure(0, weight=1)
+        self.tor_info = CTkLabel(under, text=t("tor.off"), font=theme.font(12), text_color=theme.MUTED,
+                                 anchor="w", height=20)
+        self.tor_info.grid(row=0, column=0, sticky="w", padx=(2, 0))
+        self.playlist_check = CTkCheckBox(under, text=t("chk.playlist"), font=theme.font(12),
+                                          text_color=theme.MUTED, checkbox_width=18, checkbox_height=18,
+                                          border_width=2, corner_radius=5, height=20, width=20)
+        self.playlist_check.grid(row=0, column=1, sticky="e")
 
-        # Place the download button
-        self.download_button.place(relx=0.815, rely=0.76, anchor="w")
+    def create_options(self):
+        head = CTkFrame(self.main, fg_color="transparent")
+        head.grid(row=4, column=0, sticky="ew", padx=PAD, pady=(18, 8))
+        head.grid_columnconfigure(1, weight=1)
+        self.select_dl_options = CTkLabel(head, text=t("opt.title"), font=theme.font(14, bold=True),
+                                          text_color=theme.TEXT, anchor="w")
+        self.select_dl_options.grid(row=0, column=0, sticky="w")
+        # petit message temporaire ("Ajouté à la file")
+        self.flash_label = CTkLabel(head, text="", font=theme.font(12, bold=True), text_color=theme.SUCCESS,
+                                    anchor="e", compound="left")
+        self.flash_label.grid(row=0, column=1, sticky="e")
+        self.flash_label.grid_remove()
 
-    def hide_infos_formats(self):
-        # Hide the video information labels in the GUI
-        self.video_title.place_forget()
-        self.video_uploader.place_forget()
-        self.video_duration.place_forget()
-        self.video_date.place_forget()
-        self.file_size.place_forget()
+        row = CTkFrame(self.main, fg_color="transparent")
+        row.grid(row=5, column=0, sticky="new", padx=PAD)
+        row.grid_columnconfigure(3, weight=1)
+        combo = dict(state="readonly", height=38, corner_radius=10, border_width=1.5,
+                     border_color=theme.CARD_BORDER, button_color=theme.CARD_BORDER,
+                     button_hover_color=theme.DISABLED, fg_color=theme.CARD, text_color=theme.TEXT,
+                     dropdown_font=theme.font(13), font=theme.font(13))
 
-        # Hide the video thumbnail
-        self.video_thumbnail.place_forget()
+        # Select audio/video
+        self.choose_audio_video = CTkComboBox(row, values=[], width=106, command=self.on_kind_selected, **combo)
+        self.choose_audio_video.grid(row=0, column=0, padx=(0, 8))
+        # Select format : depends on the choice audio/video
+        self.choose_format = CTkComboBox(row, values=[], width=184, command=self.on_format_selected, **combo)
+        self.choose_format.grid(row=0, column=1, padx=(0, 8))
+        # Select quality : depends on the choice audio/video & format
+        self.choose_quality = CTkComboBox(row, values=[], width=164, command=self.on_quality_selected, **combo)
+        self.choose_quality.grid(row=0, column=2)
 
-        #Hide the formats and quality options
-        self.select_dl_options.place_forget()
-        self.choose_audio_video.place_forget()
-        self.choose_format.place_forget()
-        self.choose_quality.place_forget()
+        self.download_button = CTkButton(row, text=t("btn.download"),
+                                         image=icons.icon("download", 18, "#ffffff", "#ffffff"), compound="left",
+                                         width=150, height=44, corner_radius=22, font=theme.font(14, bold=True),
+                                         command=self.on_click_download)
+        self.download_button.grid(row=0, column=3, sticky="e", padx=(12, 0))
 
-        # Hide the download button
-        self.download_button.place_forget()
+        # explication du format choisi
+        self.format_hint = CTkLabel(row, text="", font=theme.font(12), text_color=theme.MUTED, anchor="nw",
+                                    justify="left", wraplength=MAIN_WIDTH - 2 * PAD, height=36)
+        self.format_hint.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(10, 0))
 
-    #voir si ya d'autres choses à cacher pendant le download
-    def hide_download_button(self):
-        self.download_button.place_forget()
+        # dossier de destination
+        dest = CTkFrame(row, fg_color="transparent")
+        dest.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        dest.grid_columnconfigure(1, weight=1)
+        CTkLabel(dest, text="", image=icons.icon("folder", 16)).grid(row=0, column=0, padx=(0, 8))
+        self.dest_label = CTkLabel(dest, text="", font=theme.font(12), text_color=theme.MUTED, anchor="w")
+        self.dest_label.grid(row=0, column=1, sticky="w")
+        self.dest_button = CTkButton(dest, text=t("btn.change"), width=70, height=26, corner_radius=13,
+                                     fg_color="transparent", hover_color=theme.HOVER, border_width=1,
+                                     border_color=theme.CARD_BORDER, text_color=theme.TEXT,
+                                     font=theme.font(12), command=self.choose_download_dir)
+        self.dest_button.grid(row=0, column=2)
+        self.update_dest_label()
 
+    def create_footer(self):
+        footer = CTkFrame(self.main, fg_color="transparent")
+        footer.grid(row=7, column=0, sticky="ew", padx=PAD, pady=(0, 12))
+        footer.grid_columnconfigure(0, weight=1)
 
-    def draw_video_thumbnail(self, image):
-        """ Draw the video thumbnail in the video_thumbnail frame. """
-        ctk_image = CTkImage(light_image=image, dark_image=image, size=(345, 200))
-        self.video_thumbnail.configure(image=ctk_image)
+        # progression du téléchargement en cours (le détail est dans la liste)
+        self.progress_text = CTkLabel(footer, text="", font=theme.font(12), text_color=theme.MUTED,
+                                      anchor="w", height=18)
+        self.progress_text.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.progress_bar = CTkProgressBar(footer, height=8, fg_color=theme.TRACK)
+        self.progress_bar.set(0)
+        self.progress_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 10))
 
-    def end_download(self):
-        pass
+        # barre d'état : avertissements (ffmpeg...), mises à jour, version
+        self.status_label = CTkLabel(footer, text="", font=theme.font(11), text_color=theme.MUTED,
+                                     anchor="w", height=16)
+        self.status_label.grid(row=2, column=0, sticky="w")
+        self.status_label.bind("<Button-1>", lambda event: self.on_status_click())
+        self.version_label = CTkLabel(footer, text="", font=theme.font(11), text_color=theme.MUTED,
+                                      anchor="e", height=16)
+        self.version_label.grid(row=2, column=1, sticky="e")
 
+    def set_window_icon(self):
+        try:
+            if sys.platform == "win32":
+                ico = paths.resource_dir() / "assets" / "icon.ico"
+                if ico.is_file():
+                    # customtkinter pose sa propre icône 200 ms après l'ouverture
+                    self.root.after(300, lambda: self.root.iconbitmap(str(ico)))
+                return
+            from PIL import ImageTk
+            self._icon = ImageTk.PhotoImage(icons.app_icon(128))
+            self.root.iconphoto(True, self._icon)
+        except Exception as e:  # une icône manquante ne doit jamais empêcher de démarrer
+            log.debug("Icône de fenêtre non appliquée : %s", e)
 
-    def init_download(self):
-        # init & display the progress bar and the text
-        # Update the progress bar and text during the download process
-        self.progress_bar.set(0) #begin at 0% : should be modified in another function during the download process
-        self.progress_text.configure(text = "Download starting..")
-        self.progress_bar.place(relx = 0.5, rely = 0.89, anchor = "center")
-        self.progress_text.place(relx = 0.5, rely = 0.93, anchor = "center")
-        # Call the download function from the downloader module via the controller with format_id as arg
-        # Pass the selected options to the downloader function (format_id)
-        self.controller.event_on_download()
-        self.root.after(0, self.end_download)
-        
-
-    def mouseover_tor_switch(self, event):
-        self.tor_toast.place(relx = 0.03, rely = 0.65, anchor="w") #place the infos about tor
-
-    def mouseleave_tor_switch(self, event):
-        self.tor_toast.place_forget() # Remove the widget from the window
-
-    def search(self):
-        tor_on = self.tor_switch.get()
-        video_info = self.controller.event_on_click_search(tor_on)
-        if video_info is None:
-            self.search_button.after(0, self.place_url_search_tor)
-            self.root.after(0, self.stop_searching_anim) # hide and stop anim
-            return
-        self.update_video_info(video_info)  # Update video info in the GUI
-        self.update_audio_video_options()  # Update audio/video options in the GUI
-        self.update_format_options()
-        self.update_quality_options()  # Update quality options in the GUI
-        self.draw_video_thumbnail(video_info['thumbnail'])  # draw thumbnail in GUI
-        self.place_infos_formats()  # Place the video info and download options in the GUI
-        self.search_button.after(0, self.place_url_search_tor) # redisplay search button (after search is done): after is a tkinter method that acts on a widget and calls the associated method when the main thread becomes free again
-        self.root.after(0, self.stop_searching_anim) # hide and stop anim
-
-    def start_searching_anim(self):
-        self.progress_search.set(0)
-        self.progress_search.place(relx = 0.5, rely = 0.25, anchor = "center")
-        self.progress_search.start() # bar auto progressing loop
-        self.text_search.place(relx = 0.5, rely = 0.3, anchor = "center")
-
-    def stop_searching_anim(self):
-        self.progress_search.stop() # stop bar auto progressing loop
-        self.progress_search.place_forget()
-        self.text_search.place_forget()
-
-    def on_click_download(self):
-        self.hide_download_button() # hide download button to block multiple downloads at the same time
-        thread2 = threading.Thread(target = self.init_download)
-        thread2.start()
-
-
-
-    def on_click_search(self):
-        self.search_button.place_forget() #hide search button to block multiple requests and threads
-        self.hide_infos_formats() #hide infos before we get the new one
-        thread2 = threading.Thread(target = self.search)
-        thread2.start()
-        self.start_searching_anim() # launch the waiting animation
-
-    #il faudrait mettre cette fonction dans le controlleur
-    def on_closing(self):
-        print("Nettoyage... fermeture des processus, gestion de l'interruption de la recherche, du download et ferme tor") 
-        self.controller.event_on_closing()
-        # Fermer la fenêtre
-        self.root.destroy()
-
-    def on_tor_switch(self):
-        self.search_button.place_forget()
-        thread2 = threading.Thread(target = self.switch_tor)
-        thread2.start()
-        
-        
-    def switch_tor(self):
-        tor_on = self.tor_switch.get()
-        self.controller.event_on_tor_switch(tor_on)
-        self.root.after(0, self.place_url_search_tor) #place search button again so it re appears
-
-    def get_node(self, name, parent):
-        """ Get a node by its name from the parent node. """
-        for child in parent.children:
-            if child.name == name:
-                return child
-        return None
-    
-
+    # ------------------------------------------------------------------
+    # Boucle principale et appels depuis les threads
+    # ------------------------------------------------------------------
     def run(self):
         self.root.mainloop()
 
+    def call(self, function, *args):
+        """
+        Demande l'exécution de function(*args) dans le thread de l'interface.
+        Tkinter n'est pas thread-safe : les threads de travail (recherche, Tor,
+        téléchargements) ne touchent jamais directement aux widgets.
+        """
+        self._ui_calls.put((function, args))
+
+    def process_ui_calls(self):
+        if self._closing:
+            return
+        try:
+            while True:
+                function, args = self._ui_calls.get_nowait()
+                try:
+                    function(*args)
+                except Exception:
+                    log.exception("Erreur dans l'interface")
+        except queue.Empty:
+            pass
+        self.root.after(30, self.process_ui_calls)
+
+    def tick(self):
+        """Rafraîchit régulièrement ce qui dépend de la file de téléchargement."""
+        if self._closing:
+            return
+        try:
+            if self.controller:
+                self.refresh_queue_summary()
+                if self.queue_visible:
+                    self.queue_panel.refresh()
+                self.controller.watch_tor()
+        except Exception:
+            log.exception("Erreur pendant le rafraîchissement")
+        self.root.after(250, self.tick)
+
+    # ------------------------------------------------------------------
+    # Carte d'aperçu
+    # ------------------------------------------------------------------
+    def show_page(self, name):
+        for key, page in self.pages.items():
+            if key == name:
+                if key == "result":
+                    page.grid(row=0, column=0, sticky="nsew", padx=20, pady=20)
+                else:
+                    page.grid(row=0, column=0, padx=20, pady=20)
+            else:
+                page.grid_remove()
+        if name == "search":
+            self.progress_search.start()  # bar auto progressing loop
+        else:
+            self.progress_search.stop()
+
     def show_error(self, message):
-        # Display an error message in a popup window
-        error_popup = CTkToplevel(self.root)
-        error_popup.title("Error")
-        error_popup.geometry("300x100")
-        error_label = CTkLabel(error_popup, text=message, text_color="red")
-        error_label.pack(pady=20)
-        close_button = CTkButton(error_popup, text="Close", command=error_popup.destroy)
-        close_button.pack(pady=10)
-
-    # Les 3 méthodes qui suivent sont presque identiques: à modifier
-    def update_audio_video_options(self): # ex: ["video", "audio"] or ["audio"]
-        new_options = [child.name for child in self.video_info['formats'].children]  # Get the children names from the root node
-        self.choose_audio_video.configure(values = new_options[::-1]) #inverse for video first
-        self.choose_audio_video.set(new_options[-1])
-
-    def update_format_options(self, event = None): # ex: ["mp4", "mkv"] or ["mp3"]
-        #node_type = self.get_node(self.choose_audio_video.get(), self.video_info['formats'])
-        self.type_node = self.get_node(self.choose_audio_video.get(), self.video_info['formats'])  # pass the node corresponding to the selected type
-        new_options = [child.name for child in self.type_node.children]  # Get the children names from the type node
-        self.choose_format.configure(values = new_options[::-1]) # inverse 
-        self.choose_format.set(new_options[-1])  # Set the default value to the first (highest) option
-        self.update_quality_options(self) # Changing format_options implies changing quality_options
-    
-    def update_quality_options(self, event = None): # ex: ["1080p", "720p"] or ["128kbps"]
-        #node_format = self.get_node(self.choose_format.get(), self.get_node(self.choose_audio_video.get(), self.video_info['formats']))
-        self.format_node = self.get_node(self.choose_format.get(), self.type_node) # pass the node corresponding to the selected format (=ext)
-        new_options = [child.name for child in self.format_node.children]
-        self.choose_quality.configure(values = new_options[::-1]) # inverse pour avoir les grandes valeurs en haut
-        self.choose_quality.set(new_options[-1])
-        self.update_selected_file()
-        
+        """Affiche un message d'erreur dans la carte d'aperçu."""
+        self.error_label.configure(text=theme.fit_text(message, theme.font(13), 1500))
+        self.show_page("error")
 
     # Update the video title, uploader, and date with the provided information
     def update_video_info(self, infos):
-        self.video_title.configure(text=f"Title: {infos['title']}")
-        self.video_uploader.configure(text=f"Uploader: {infos['uploader']}")
-        self.video_duration.configure(text=f"Duration: {infos['duration']}")
-        self.video_date.configure(text=f"Date: {infos['upload_date']}")
+        title = theme.fit_text(infos["title"], theme.font(15, bold=True), self.info_width * 2.7)
+        self.video_title.configure(text=title)
+        line = lambda text: theme.fit_text(text, theme.font(13), self.info_width)
+        if infos["type"] == "playlist":
+            self.video_uploader.configure(text=line(t("info.playlist", n=len(infos["entries"]))))
+            self.video_duration.configure(
+                text=line(t("info.uploader", v=infos["uploader"])) if infos["uploader"] else "")
+            self.video_date.configure(
+                text=t("info.duration", v=self.formatter.formate_duration(infos["duration"]))
+                if infos["duration"] else "")
+        else:
+            self.video_uploader.configure(text=line(t("info.uploader", v=infos["uploader"] or t("info.unknown_m"))))
+            self.video_duration.configure(
+                text=t("info.duration", v=self.formatter.formate_duration(infos["duration"])))
+            self.video_date.configure(text=t("info.date", v=self.formatter.formate_date(infos["upload_date"])))
+        self.download_button.configure(text=t("btn.download_all" if infos["type"] == "playlist" else "btn.download"))
 
+    def draw_video_thumbnail(self, image, token=None):
+        """ Draw the video thumbnail (PIL image) in the preview card. """
+        if token is not None and token != self.search_token:
+            return  # miniature d'une recherche précédente
+        if image is None:
+            self.video_thumbnail.configure(image=icons.placeholder(THUMBNAIL_SIZE, radius=10))
+        else:
+            self._thumbnail = icons.thumbnail(image, THUMBNAIL_SIZE, radius=10)
+            self.video_thumbnail.configure(image=self._thumbnail)
 
-    # update file_size (visible) & file_id (invisible)
-    def update_selected_file(self, event = None):
-        self.quality_node = self.get_node(self.choose_quality.get(), self.format_node)
-        #quality_node = self.get_node(self.choose_quality.get(), self.get_node(self.choose_format.get(), self.get_node(self.choose_audio_video.get(), self.video_info['formats']))) #bien degueulasse (penser à le refaire avec un dico qui associe node et name par ex)
-        self.selected_format = self.quality_node.format
-        file_size = self.quality_node.format['size']
-        if file_size is None:
-            self.file_size.configure(text=f"File size: Unknown")
+    # ------------------------------------------------------------------
+    # Recherche
+    # ------------------------------------------------------------------
+    def on_click_search(self):
+        if self.searching or self.tor_busy:
             return
-        # Update the file size label with the new size
-        self.file_size.configure(text=f"File size: {file_size}") 
+        url = self.url_entry.get().strip()
+        if not url:
+            self.show_error(t("url.empty"))
+            return
+        self.searching = True
+        self.search_token += 1
+        self.video_info = None
+        self.search_button.configure(state="disabled")  # block multiple requests and threads
+        self.set_options_enabled(False)
+        self.show_page("search")  # launch the waiting animation
+        self.controller.event_on_click_search(url, bool(self.playlist_check.get()), self.search_token)
 
+    def search_done(self, token, infos=None, tree=None, error=None):
+        """Appelé par le controller quand la recherche est terminée (succès ou erreur)."""
+        if token != self.search_token:
+            return
+        self.searching = False
+        self.update_search_button()
+        if error:
+            self.show_error(error)
+            return
+        self.video_info = infos
+        self.tree = tree
+        self.update_video_info(infos)  # Update video info in the GUI
+        self.draw_video_thumbnail(None)
+        self.update_audio_video_options()  # Update audio/video, format & quality options
+        self.set_options_enabled(True)
+        self.show_page("result")
+
+    def update_search_button(self):
+        busy = self.searching or self.tor_busy
+        self.search_button.configure(state="disabled" if busy else "normal")
+
+    # ------------------------------------------------------------------
+    # Options de téléchargement : 3 listes liées (type -> format -> qualité)
+    # ------------------------------------------------------------------
+    def set_options_enabled(self, enabled):
+        state = "readonly" if enabled else "disabled"
+        for combo in (self.choose_audio_video, self.choose_format, self.choose_quality):
+            if not enabled:
+                combo.configure(state="normal")
+                combo.set("")
+            combo.configure(state=state)
+        self.download_button.configure(state="normal" if enabled else "disabled")
+        if not enabled:
+            self.selected_leaf = None
+            self.format_hint.configure(text="")
+
+    def fill_combo(self, combo, nodes, selected):
+        """Remplit une liste avec les labels des nœuds et renvoie le dictionnaire label -> nœud."""
+        by_label = {node.label: node for node in nodes}
+        combo.configure(state="readonly", values=list(by_label))
+        combo.set(selected.label)
+        return by_label
+
+    def update_audio_video_options(self, selected=None):  # ex: ["Vidéo", "Audio"] or ["Audio"]
+        kinds = list(self.tree.children)
+        if selected is None:
+            remembered = self.settings.get("last_kind")
+            selected = next((node for node in kinds if node.name == remembered), kinds[0])
+        self.type_node = selected  # the node corresponding to the selected type
+        self.kind_nodes = self.fill_combo(self.choose_audio_video, kinds, selected)
+        self.update_format_options()
+
+    def update_format_options(self, selected=None):  # ex: ["MP4 (compatible)", "MKV (qualité max)"] or ["MP3", ...]
+        formats = list(self.type_node.children)
+        if selected is None:
+            remembered = self.settings.get("last_preset").get(self.type_node.name)
+            selected = next((node for node in formats if node.name == remembered), formats[0])
+        self.format_node = selected  # the node corresponding to the selected format
+        self.format_nodes = self.fill_combo(self.choose_format, formats, selected)
+        self.update_quality_options()  # Changing format_options implies changing quality_options
+
+    def update_quality_options(self, selected=None):  # ex: ["1080p", "720p"] or ["320 kbps", ...]
+        if selected is None:
+            remembered = self.settings.get("last_quality").get(self.format_node.name)
+            selected = self.formatter.default_leaf(self.format_node, remembered)
+        self.quality_nodes = self.fill_combo(self.choose_quality, list(self.format_node.children), selected)
+        self.update_selected_file(selected)
+
+    # update file size & hint (visible) and the selected leaf, which carries the download spec (invisible)
+    def update_selected_file(self, leaf):
+        self.selected_leaf = leaf
+        if leaf.filesize is None and self.video_info["type"] == "playlist":
+            self.file_size.configure(text="")  # taille d'une playlist : inconnue avant de télécharger
+        else:
+            self.file_size.configure(text=t("info.size", v=self.formatter.formate_estimate(leaf)))
+        hint = self.format_node.description
+        if leaf.reencode:
+            hint += "\n" + t("desc.reencode")
+        self.format_hint.configure(text=hint)
+
+    # Les 3 méthodes suivantes sont appelées quand l'utilisateur change une liste :
+    # on met à jour les listes suivantes et on mémorise son choix pour la prochaine fois.
+    def on_kind_selected(self, label):
+        self.type_node = self.kind_nodes[label]
+        self.update_format_options()
+        self.settings.set("last_kind", self.type_node.name)
+
+    def on_format_selected(self, label):
+        self.format_node = self.format_nodes[label]
+        self.update_quality_options()
+        self.settings.set("last_preset", {**self.settings.get("last_preset"),
+                                          self.type_node.name: self.format_node.name})
+
+    def on_quality_selected(self, label):
+        leaf = self.quality_nodes[label]
+        self.update_selected_file(leaf)
+        if leaf.value is not None:
+            self.settings.set("last_quality", {**self.settings.get("last_quality"),
+                                               self.format_node.name: leaf.value})
+
+    # ------------------------------------------------------------------
+    # Téléchargement
+    # ------------------------------------------------------------------
+    def on_click_download(self):
+        if not self.video_info or not self.selected_leaf:
+            return
+        count = self.controller.event_on_download(self.video_info, dict(self.selected_leaf.spec))
+        if count:
+            self.flash(t("queue.added") if count == 1 else t("queue.added_n", n=count))
+            self.set_queue_visible(True)
+
+    def flash(self, message):
+        """Message de confirmation qui disparaît tout seul."""
+        if self._flash_job:
+            self.root.after_cancel(self._flash_job)
+        self.flash_label.configure(text=" " + message, image=icons.icon("check", 14, *theme.SUCCESS))
+        self.flash_label.grid()
+        self._flash_job = self.root.after(3000, self.flash_label.grid_remove)
+
+    def choose_download_dir(self):
+        folder = filedialog.askdirectory(title=t("set.choose_folder"), initialdir=self.settings.download_dir,
+                                         parent=self.root)
+        if folder:
+            self.settings.set("download_dir", folder)
+            self.update_dest_label()
+
+    def update_dest_label(self):
+        text = theme.fit_text(t("opt.dest", v=self.settings.download_dir), theme.font(12),
+                              MAIN_WIDTH - 2 * PAD - 120)
+        self.dest_label.configure(text=text)
+
+    # ------------------------------------------------------------------
+    # Panneau des téléchargements
+    # ------------------------------------------------------------------
+    def toggle_queue(self):
+        self.set_queue_visible(not self.queue_visible)
+
+    def set_queue_visible(self, visible, remember=True):
+        """Affiche ou cache le panneau des téléchargements (la fenêtre s'élargit / se rétrécit)."""
+        scaling = ScalingTracker.get_window_scaling(self.root)
+        self.root.update_idletasks()
+        current_height = round(self.root.winfo_height() / scaling)
+        height = max(HEIGHT, current_height) if current_height > 1 else HEIGHT
+        if visible:
+            if not self.queue_visible:
+                self.queue_panel.grid(row=0, column=1, sticky="nsew")
+                self.root.minsize(MAIN_WIDTH + 400, HEIGHT)
+                self.root.resizable(True, True)
+                self.root.geometry(f"{MAIN_WIDTH + QUEUE_WIDTH}x{height}")
+            if self.controller:
+                self.queue_panel.refresh()
+        else:
+            self.queue_panel.grid_remove()
+            self.root.minsize(MAIN_WIDTH, HEIGHT)
+            self.root.geometry(f"{MAIN_WIDTH}x{height}")
+            self.root.resizable(False, True)
+        self.queue_visible = visible
+        self.queue_button.configure(fg_color=theme.HOVER if visible else "transparent")
+        if remember:
+            self.settings.set("show_queue", visible)
+
+    def refresh_queue_summary(self):
+        """Bouton "Téléchargements", barre de progression du bas et barre d'état."""
+        items = self.controller.queue.snapshot()
+        counts = {state: 0 for state in (QUEUED, ACTIVE, PAUSED, DONE, ERROR)}
+        for item in items:
+            counts[item.state] += 1
+        pending = counts[ACTIVE] + counts[QUEUED]
+        theme.update(self.queue_button,
+                     text=f"{t('btn.downloads')}  ·  {pending}" if pending else t("btn.downloads"))
+
+        active = [item for item in items if item.state == ACTIVE]
+        if active:
+            item = active[0]
+            status = self.queue_panel.describe(item, detailed=True)
+            title = theme.fit_text(item.title, theme.font(12), 260)
+            more = f"  (+{pending - 1})" if pending > 1 else ""
+            theme.update(self.progress_text, text=theme.fit_text(f"{title}  —  {status}{more}", theme.font(12),
+                                                                 MAIN_WIDTH - 2 * PAD))
+            self.set_bar(self.progress_bar, item.progress, theme.ACCENT)
+        else:
+            self.set_bar(self.progress_bar, 0.0, theme.ACCENT)
+            if counts[PAUSED] or counts[ERROR]:
+                parts = [t(f"queue.summary.{key}", n=counts[state])
+                         for key, state in (("paused", PAUSED), ("error", ERROR)) if counts[state]]
+                theme.update(self.progress_text, text="  ·  ".join(parts))
+            elif counts[DONE]:
+                theme.update(self.progress_text, text=t("queue.all_done"))
+            else:
+                theme.update(self.progress_text, text=t("queue.idle"))
+        self.refresh_status()
+
+    def set_bar(self, bar, progress, color):
+        """Barre de progression : valeur 0..1, ou None pour une animation "en cours"."""
+        indeterminate = progress is None
+        if getattr(bar, "_indeterminate", False) != indeterminate:
+            bar._indeterminate = indeterminate
+            if indeterminate:
+                bar.configure(mode="indeterminate")
+                bar.start()
+            else:
+                bar.stop()
+                bar.configure(mode="determinate")
+        if not indeterminate:
+            bar.set(progress)
+            if progress <= 0:
+                color = theme.TRACK  # à 0 la barre afficherait un point : on le fond dans la piste
+        if getattr(bar, "_color", None) != color:
+            bar._color = color
+            bar.configure(progress_color=color)
+
+    # ------------------------------------------------------------------
+    # Barre d'état
+    # ------------------------------------------------------------------
+    def refresh_status(self):
+        text, color = "", theme.MUTED
+        if self.notice:
+            text, color = self.notice, theme.ACCENT_TEXT
+        elif self.app_update:
+            text, color = t("upd.app", v=self.app_update["version"]), theme.ACCENT_TEXT
+        elif not self.controller.downloader.has_ffmpeg():
+            text, color = t("status.ffmpeg_missing"), theme.WARNING
+        elif not paths.find_js_runtimes():
+            text = t("status.js_missing")
+        theme.update(self.status_label, text=theme.fit_text(text, theme.font(11), MAIN_WIDTH - 2 * PAD - 190),
+                     text_color=color, cursor="hand2" if (self.app_update and not self.notice) else "")
+        theme.update(self.version_label, text=self.controller.versions_text())
+
+    def show_notice(self, message, duration=8000):
+        """Message temporaire dans la barre d'état (mises à jour...)."""
+        self.notice = message
+        self.refresh_status()
+        if duration:
+            self.root.after(duration, lambda: self.clear_notice(message))
+
+    def clear_notice(self, message=None):
+        if message is None or self.notice == message:
+            self.notice = None
+
+    def show_app_update(self, update):
+        self.app_update = update
+
+    def on_status_click(self):
+        if self.app_update and not self.notice:
+            self.controller.open_url(self.app_update["url"])
+
+    # ------------------------------------------------------------------
+    # Tor
+    # ------------------------------------------------------------------
+    def on_tor_switch(self):
+        self.tor_busy = True
+        self.tor_switch.configure(state="disabled")
+        self.update_search_button()
+        self.controller.event_on_tor_switch(bool(self.tor_switch.get()))
+
+    def set_tor_status(self, message, state):
+        """state : 'busy' (connexion en cours), 'on', 'off' ou 'error'."""
+        colors = {"busy": theme.MUTED, "on": theme.SUCCESS, "off": theme.MUTED, "error": theme.ERROR}
+        self.tor_info.configure(text=theme.fit_text(message, theme.font(12), MAIN_WIDTH - 2 * PAD - 150),
+                                text_color=colors[state])
+        if state == "busy":
+            return
+        self.tor_busy = False
+        self.tor_switch.configure(state="normal")
+        if state == "on":
+            self.tor_switch.select()
+        else:
+            self.tor_switch.deselect()
+        self.update_search_button()
+
+    # ------------------------------------------------------------------
+    # Réglages et fermeture
+    # ------------------------------------------------------------------
+    def open_settings(self):
+        if getattr(self, "settings_dialog", None) is not None and self.settings_dialog.winfo_exists():
+            self.settings_dialog.focus()
+            return
+        self.settings_dialog = SettingsDialog(self)
+
+    def on_closing(self):
+        # met en pause les téléchargements en cours, enregistre la file, stoppe Tor
+        self._closing = True
+        try:
+            self.controller.event_on_closing()
+        finally:
+            self.root.destroy()

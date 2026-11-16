@@ -1,0 +1,166 @@
+# Tests de la file d'attente avec un faux Downloader (pas de réseau, pas de ffmpeg)
+import threading
+import time
+
+from app.downloader import Cancelled, DownloadFailed
+from app.queue_manager import ACTIVE, DONE, ERROR, PAUSED, DownloadItem, DownloadQueue
+
+SPEC = {"kind": "video", "preset": "mp4", "height": 720, "abr": None, "label": "MP4 · 720p"}
+
+
+class FakeDownloader:
+    """Simule un téléchargement en 20 étapes, interruptible et reprenable."""
+
+    def __init__(self, step=0.01):
+        self.step = step
+        self.started = []       # ordre de démarrage
+        self.positions = {}     # id -> étape atteinte (pour la reprise)
+        self.fail = set()       # ids qui doivent échouer
+        self.running = 0
+        self.max_running = 0
+        self.lock = threading.Lock()
+
+    def download(self, item, proxy, cancel_event, on_update):
+        with self.lock:
+            self.started.append(item.title)
+            self.running += 1
+            self.max_running = max(self.max_running, self.running)
+        try:
+            for position in range(self.positions.get(item.id, 0), 20):
+                if cancel_event.is_set():
+                    raise Cancelled()
+                if item.id in self.fail and position >= 5:
+                    raise DownloadFailed("coupure réseau")
+                self.positions[item.id] = position + 1
+                on_update(phase="download", progress=(position + 1) / 20)
+                time.sleep(self.step)
+            return f"/tmp/{item.title}.mp4"
+        finally:
+            with self.lock:
+                self.running -= 1
+
+
+def make_queue(tmp_path, downloader=None, concurrent=1):
+    return DownloadQueue(downloader or FakeDownloader(), proxy_for=lambda item: None,
+                         max_concurrent=lambda: concurrent, store_path=str(tmp_path / "queue.json"))
+
+
+def make_items(count, tmp_path):
+    return [DownloadItem(f"http://x/{n}", f"video{n}", dict(SPEC), str(tmp_path)) for n in range(count)]
+
+
+def wait_for(condition, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_downloads_run_one_after_another(tmp_path):
+    queue = make_queue(tmp_path)
+    queue.add(make_items(3, tmp_path))
+    assert wait_for(lambda: all(item.state == DONE for item in queue.snapshot()))
+    assert queue.downloader.started == ["video0", "video1", "video2"]
+    assert queue.downloader.max_running == 1
+    assert all(item.progress == 1.0 and item.filepath for item in queue.snapshot())
+
+
+def test_simultaneous_downloads(tmp_path):
+    queue = make_queue(tmp_path, concurrent=2)
+    queue.add(make_items(4, tmp_path))
+    assert wait_for(lambda: all(item.state == DONE for item in queue.snapshot()))
+    assert queue.downloader.max_running == 2
+
+
+def test_pause_then_resume_continues_where_it_stopped(tmp_path):
+    queue = make_queue(tmp_path, FakeDownloader(step=0.03))
+    first, second = make_items(2, tmp_path)
+    queue.add([first, second])
+    assert wait_for(lambda: (first.progress or 0) >= 0.3)
+    queue.pause(first.id)
+    assert wait_for(lambda: first.state == PAUSED)
+    position = queue.downloader.positions[first.id]
+    assert 0 < position < 20
+    # la place libérée profite au suivant
+    assert wait_for(lambda: second.state in (ACTIVE, DONE))
+
+    queue.resume(first.id)
+    assert wait_for(lambda: first.state == DONE and second.state == DONE)
+    assert queue.downloader.started == ["video0", "video1", "video0"]
+
+
+def test_pause_queued_item_and_pause_all(tmp_path):
+    queue = make_queue(tmp_path, FakeDownloader(step=0.05))
+    items = make_items(3, tmp_path)
+    queue.add(items)
+    assert wait_for(lambda: items[0].state == ACTIVE)
+    queue.pause_all()
+    assert wait_for(lambda: all(item.state == PAUSED for item in items))
+    assert queue.downloader.started == ["video0"]  # les deux autres n'ont jamais démarré
+    queue.resume_all()
+    assert wait_for(lambda: all(item.state == DONE for item in items))
+
+
+def test_remove_active_and_queued_items(tmp_path):
+    queue = make_queue(tmp_path, FakeDownloader(step=0.05))
+    items = make_items(3, tmp_path)
+    queue.add(items)
+    assert wait_for(lambda: items[0].state == ACTIVE)
+    queue.remove(items[1].id)   # en attente : retiré tout de suite
+    queue.remove(items[0].id)   # en cours : retiré dès que le téléchargement s'arrête
+    assert wait_for(lambda: [item.title for item in queue.snapshot()] == ["video2"])
+    assert wait_for(lambda: items[2].state == DONE)
+
+
+def test_error_then_retry(tmp_path):
+    downloader = FakeDownloader()
+    queue = make_queue(tmp_path, downloader)
+    first, second = make_items(2, tmp_path)
+    downloader.fail.add(first.id)
+    queue.add([first, second])
+    assert wait_for(lambda: first.state == ERROR and second.state == DONE)  # l'erreur ne bloque pas la file
+    assert first.error == "coupure réseau"
+
+    downloader.fail.clear()
+    queue.resume(first.id)
+    assert wait_for(lambda: first.state == DONE)
+    assert first.error == ""
+
+
+def test_proxy_error_is_reported(tmp_path):
+    def proxy_for(item):
+        raise DownloadFailed("Tor n'est pas connecté")
+
+    queue = DownloadQueue(FakeDownloader(), proxy_for=proxy_for, store_path=str(tmp_path / "queue.json"))
+    item = make_items(1, tmp_path)[0]
+    queue.add(item)
+    assert wait_for(lambda: item.state == ERROR)
+    assert "Tor" in item.error and queue.downloader.started == []
+
+
+def test_queue_survives_restart(tmp_path):
+    queue = make_queue(tmp_path, FakeDownloader(step=0.05))
+    items = make_items(3, tmp_path)
+    queue.add(items)
+    assert wait_for(lambda: (items[0].progress or 0) >= 0.2)
+    queue.shutdown()  # fermeture de l'appli en plein téléchargement
+
+    restored = make_queue(tmp_path)
+    states = [(item.title, item.state, item.interrupted) for item in restored.snapshot()]
+    assert states == [("video0", PAUSED, False), ("video1", PAUSED, False), ("video2", PAUSED, False)]
+    assert restored.snapshot()[0].progress >= 0.2
+    assert restored.snapshot()[0].id == items[0].id  # même id = mêmes fichiers partiels
+    assert restored.downloader.started == []          # rien ne redémarre tout seul
+
+    restored.resume_all()
+    assert wait_for(lambda: all(item.state == DONE for item in restored.snapshot()))
+
+
+def test_clear_done(tmp_path):
+    queue = make_queue(tmp_path)
+    queue.add(make_items(2, tmp_path))
+    assert wait_for(lambda: all(item.state == DONE for item in queue.snapshot()))
+    queue.clear_done()
+    assert queue.snapshot() == []
