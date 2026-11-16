@@ -51,6 +51,7 @@ class DownloadItem:
         self.format_id = None    # formats choisis, mémorisés pour la reprise
 
         # état d'exécution (non enregistré)
+        self.search_proxy = None  # circuit Tor par lequel la recherche a réussi (1re tentative)
         self.request = None      # "pause" | "remove" : demande en attente du worker
         self.interrupted = False  # était en cours quand l'appli a été fermée
         self.cancel_event = threading.Event()
@@ -83,7 +84,7 @@ class DownloadQueue:
     exemple si l'élément exige Tor et que Tor n'est pas connecté).
     """
 
-    def __init__(self, downloader, proxy_for, max_concurrent=lambda: 1, store_path=None, tor_attempts=4):
+    def __init__(self, downloader, proxy_for, max_concurrent=lambda: 1, store_path=None, tor_attempts=12):
         self.tor_attempts = tor_attempts
         self.downloader = downloader
         self.proxy_for = proxy_for
