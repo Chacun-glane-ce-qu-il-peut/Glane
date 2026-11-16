@@ -671,6 +671,12 @@ class GUI:
         self.update_search_button()
         self.controller.event_on_tor_switch(bool(self.tor_switch.get()))
 
+    def set_tor_exit_ip(self, message):
+        """Met à jour l'IP de sortie affichée, sans toucher à l'interrupteur."""
+        if self.tor_switch.get() and not self.tor_busy:
+            self.tor_info.configure(text=theme.fit_text(message, theme.font(12), MAIN_WIDTH - 2 * PAD - 150),
+                                    text_color=theme.SUCCESS)
+
     def set_tor_status(self, message, state):
         """state : 'busy' (connexion en cours), 'on', 'off' ou 'error'."""
         colors = {"busy": theme.MUTED, "on": theme.SUCCESS, "off": theme.MUTED, "error": theme.ERROR}

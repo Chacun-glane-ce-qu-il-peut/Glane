@@ -14,7 +14,7 @@ from app.tor_proxy import TorError
 log = logging.getLogger(__name__)
 
 THUMBNAIL_CACHE_SIZE = 400
-TOR_ATTEMPTS = 4  # circuits Tor différents essayés avant d'abandonner
+TOR_ATTEMPTS = 12  # circuits Tor différents essayés avant d'abandonner (pas infini : le lien peut être réellement mort)
 
 
 class Controller:
@@ -43,10 +43,14 @@ class Controller:
         """
         if not item.use_tor:
             return None
-        proxy = self.tor_proxy.new_circuit_url()  # un circuit (une IP de sortie) par tentative
-        if not proxy:
+        if not self.tor_proxy.running:
             raise DownloadFailed(t("err.tor_off"))
-        return proxy
+        # 1re tentative : le circuit par lequel la recherche vient de réussir (sortie
+        # acceptée par le site). Ensuite : un nouveau circuit à chaque tentative.
+        proxy, item.search_proxy = getattr(item, "search_proxy", None), None
+        if proxy and proxy.endswith(f":{self.tor_proxy.port}"):
+            return proxy
+        return self.tor_proxy.new_circuit_url()
 
     # -------------------------------------------------------------- recherche
     def event_on_click_search(self, url, playlist, token):
@@ -95,7 +99,10 @@ class Controller:
             self.gui.call(self.gui.search_done, token, None, None, t("err.unknown", v=e))
             return
         filtered_infos["use_tor"] = bool(proxy)
+        filtered_infos["proxy"] = proxy
         self.gui.call(self.gui.search_done, token, filtered_infos, tree)
+        if proxy:
+            self._thread(self._show_exit_ip, proxy)
 
         # la miniature arrive après : elle ne retarde pas l'affichage des infos
         if filtered_infos["thumbnail"]:
@@ -117,6 +124,8 @@ class Controller:
         else:
             items = [DownloadItem(infos["url"], infos["title"], dict(spec), dest_dir, use_tor=use_tor,
                                   thumbnail=infos["thumbnail"], duration=infos["duration"])]
+        for item in items:
+            item.search_proxy = infos.get("proxy")
         self.queue.add(items)
         return len(items)
 
@@ -180,6 +189,12 @@ class Controller:
         tor_ip = self.tor_proxy.test_tor_connexion()
         self.tor_wanted = True
         status(t("tor.on", v=tor_ip) if tor_ip else t("tor.on_unverified"), "on")
+
+    def _show_exit_ip(self, proxy):
+        """Affiche l'IP de sortie du circuit qui vient de servir (elle change à chaque recherche)."""
+        tor_ip = self.tor_proxy.test_tor_connexion(proxy)
+        if tor_ip and self.tor_wanted and self.tor_proxy.running:
+            self.gui.call(self.gui.set_tor_exit_ip, t("tor.on", v=tor_ip))
 
     def watch_tor(self):
         """Appelé régulièrement par le GUI : détecte un Tor qui s'est arrêté tout seul."""

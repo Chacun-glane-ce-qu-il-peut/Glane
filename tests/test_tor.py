@@ -129,3 +129,28 @@ def test_each_circuit_url_uses_its_own_socks_identity(tmp_path, monkeypatch, ser
         tor.stop()
         listener.close()
     assert tor.new_circuit_url() is None
+
+
+def test_download_first_reuses_the_circuit_of_the_search(tmp_path, monkeypatch):
+    from app.controller import Controller
+    from app.downloader import DownloadFailed
+    from app.queue_manager import DownloadItem
+
+    install_fake_tor(tmp_path, monkeypatch,
+                     'echo "Nov 16 12:00:03.000 [notice] Bootstrapped 100% (done): Done"\nexec sleep 60')
+    tor = TorProxy()
+    controller = Controller(None, None, None, tor, None, None, None)
+    item = DownloadItem("http://x/1", "video", {"label": "MP4"}, str(tmp_path), use_tor=True)
+    with pytest.raises(DownloadFailed):
+        controller.proxy_for(item)  # Tor arrêté : jamais de connexion directe
+    tor.start()
+    try:
+        good = tor.new_circuit_url()
+        item.search_proxy = good
+        assert controller.proxy_for(item) == good       # 1re tentative : la sortie qui a marché
+        second, third = controller.proxy_for(item), controller.proxy_for(item)
+        assert len({good, second, third}) == 3           # puis un nouveau circuit à chaque fois
+        item.search_proxy = "socks5h://old:x@127.0.0.1:1"  # circuit d'un Tor relancé depuis : ignoré
+        assert controller.proxy_for(item) != "socks5h://old:x@127.0.0.1:1"
+    finally:
+        tor.stop()

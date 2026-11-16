@@ -147,9 +147,12 @@ class TorProxy:
             pass
 
     # ------------------------------------------------------------------ test
-    def test_tor_connexion(self):
-        """Renvoie l'adresse IP de sortie vue depuis Internet (None si la vérification échoue)."""
-        proxy = self.proxy_url
+    def test_tor_connexion(self, proxy=None):
+        """
+        Renvoie l'adresse IP de sortie vue depuis Internet (None si la vérification échoue).
+        `proxy` : URL d'un circuit précis (new_circuit_url), sinon le circuit par défaut.
+        """
+        proxy = proxy or self.proxy_url
         if not proxy:
             return None
         try:
