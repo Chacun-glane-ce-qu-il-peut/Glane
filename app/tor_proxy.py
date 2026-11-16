@@ -1,42 +1,156 @@
 # Gestion de la connexion via Tor
-import os
+import logging
+import re
+import socket
 import subprocess
-from requests import get
+import sys
+import threading
+import time
+
+from app import net, paths
+from app.i18n import t
+
+log = logging.getLogger(__name__)
+
+DEFAULT_PORT = 9050
+BOOTSTRAP_TIMEOUT = 120  # secondes
+
+
+class TorError(Exception):
+    """Erreur à afficher telle quelle à l'utilisateur."""
+
 
 class TorProxy:
     def __init__(self):
-        self.BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) # root of appli yt-dlp
-        self.TOR_PATH = os.path.join(self.BASE_DIR, "tor bundle", "tor-expert-bundle-windows-x86_64-14.5.3", "tor", "tor.exe")
         self.tor_process = None
+        self.port = None
+        self.exit_ip = None
+        self._lock = threading.Lock()
 
+    # ------------------------------------------------------------------ état
+    @property
+    def running(self):
+        return self.tor_process is not None and self.tor_process.poll() is None and self.port is not None
 
-    def start(self):
+    @property
+    def proxy_url(self):
         """
-        Lance Tor en tant que processus externe.
-        S'il n'y a pas de fichier torrc explicite, Tor utilisera ses paramètres par défaut (proxy SOCKS sur 9050).
+        URL du proxy SOCKS de Tor, None si Tor n'est pas lancé.
+        socks5h (et non socks5) : les noms de domaine sont résolus par Tor,
+        pas par le DNS de la machine.
         """
-        # On lance Tor sans fichier de configuration particulier
-        tor_process = subprocess.Popen([self.TOR_PATH],
-                                       stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT,
-                                       universal_newlines=True)
-        self.tor_process = tor_process
-        return self.tor_process
-        
-    
+        return f"socks5h://127.0.0.1:{self.port}" if self.running else None
+
+    def available(self):
+        return paths.find_tor() is not None
+
+    # ------------------------------------------------------------- démarrage
+    def start(self, on_progress=None):
+        """
+        Lance Tor en tant que processus externe et attend qu'il soit connecté
+        au réseau. `on_progress(pourcentage)` suit l'avancement. Lève TorError.
+        """
+        with self._lock:
+            if self.running:
+                return self.proxy_url
+            tor_path = paths.find_tor()
+            if not tor_path:
+                raise TorError(t("tor.missing"))
+
+            port = self._free_port()
+            data_dir = paths.user_data_dir() / "tor"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            cmd = [tor_path, "--SocksPort", f"127.0.0.1:{port}", "--DataDirectory", str(data_dir),
+                   "--Log", "notice stdout"]
+            flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0  # pas de console
+            try:
+                process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                           stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                           errors="replace", creationflags=flags)
+            except OSError as e:
+                raise TorError(t("tor.failed", v=e)) from e
+
+            bootstrapped = threading.Event()
+            last_lines = []
+            # Tor écrit en continu : on lit sa sortie dans un thread pendant toute sa
+            # vie, sinon le tube se remplit et Tor se bloque.
+            threading.Thread(target=self._read_output, daemon=True, name="tor-output",
+                             args=(process, bootstrapped, last_lines, on_progress)).start()
+
+            deadline = time.time() + BOOTSTRAP_TIMEOUT
+            while not bootstrapped.wait(0.2):
+                if process.poll() is not None:
+                    detail = last_lines[-1] if last_lines else f"exit code {process.returncode}"
+                    raise TorError(t("tor.failed", v=detail))
+                if time.time() > deadline:
+                    self._terminate(process)
+                    raise TorError(t("tor.timeout"))
+
+            self.tor_process = process
+            self.port = port
+            self.exit_ip = None
+            log.info("Tor démarré (PID %s, port %s)", process.pid, port)
+            return self.proxy_url
+
+    def _read_output(self, process, bootstrapped, last_lines, on_progress):
+        for line in process.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            last_lines.append(re.sub(r"^.*?\[(notice|warn|err)\]\s*", "", line))
+            del last_lines[:-5]
+            match = re.search(r"Bootstrapped (\d+)%", line)
+            if match:
+                if on_progress:
+                    on_progress(int(match.group(1)))
+                if match.group(1) == "100":
+                    bootstrapped.set()
+
+    def _free_port(self):
+        """9050 comme d'habitude s'il est libre, sinon un port libre quelconque."""
+        for port in (DEFAULT_PORT, 0):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                try:
+                    sock.bind(("127.0.0.1", port))
+                    return sock.getsockname()[1]
+                except OSError:
+                    continue
+        raise TorError(t("tor.failed", v="no free port"))
+
+    # ----------------------------------------------------------------- arrêt
     def stop(self):
-        self.tor_process.terminate()
+        with self._lock:
+            process, self.tor_process = self.tor_process, None
+            self.port = None
+            self.exit_ip = None
+        if process is not None:
+            self._terminate(process)
 
-    def test_tor_connexion(self):
-        proxies = {
-                'http': 'socks5://127.0.0.1:9050',
-                'https': 'socks5://127.0.0.1:9050'
-        }
+    def _terminate(self, process):
         try:
-            response = get("https://api.ipify.org", proxies=proxies, timeout=10)
-            tor_ip = response.text.strip()
-            return tor_ip
-            #print("IP address via Tor:", tor_ip)
-        except Exception as e:
-            #print("Error retrieving IP address via Tor:", e)
-            return f"Error retrieving IP address via Tor: {e}"
+            process.terminate()
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------ test
+    def test_tor_connexion(self):
+        """Renvoie l'adresse IP de sortie vue depuis Internet (None si la vérification échoue)."""
+        proxy = self.proxy_url
+        if not proxy:
+            return None
+        try:
+            data = net.http_get_json("https://check.torproject.org/api/ip", proxy=proxy, timeout=20)
+            if data.get("IP"):
+                self.exit_ip = str(data["IP"])
+                return self.exit_ip
+        except net.NetError as e:
+            log.info("check.torproject.org injoignable : %s", e)
+        try:
+            self.exit_ip = net.http_get("https://api.ipify.org", proxy=proxy, timeout=20).decode().strip()
+            return self.exit_ip
+        except (net.NetError, UnicodeDecodeError) as e:
+            log.info("Error retrieving IP address via Tor: %s", e)
+            return None

@@ -1,0 +1,124 @@
+# Chemins de l'application : ressources embarquées, dossier de données
+# utilisateur et recherche des programmes externes (ffmpeg, tor, runtime JS).
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+APP_NAME = "WebVidDL"
+TOR_BUNDLE = Path("tor bundle") / "tor-expert-bundle-windows-x86_64-14.5.3" / "tor"
+JS_RUNTIMES = ("deno", "node", "bun", "quickjs")  # ordre de préférence de yt-dlp
+
+
+def is_frozen():
+    """True quand l'appli tourne depuis l'exécutable PyInstaller."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def resource_dir():
+    """Dossier des ressources en lecture seule (config/, tor bundle/)."""
+    if is_frozen():
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    return Path(__file__).resolve().parent.parent
+
+
+def app_dir():
+    """Dossier qui contient l'exécutable (ou la racine du projet)."""
+    if is_frozen():
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def user_data_dir():
+    """Dossier inscriptible par utilisateur (réglages, file, logs, mises à jour)."""
+    override = os.environ.get("WEBVIDDL_DATA_DIR")
+    if override:
+        path = Path(override)
+    elif sys.platform == "win32":
+        path = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / APP_NAME
+    elif sys.platform == "darwin":
+        path = Path.home() / "Library" / "Application Support" / APP_NAME
+    else:
+        path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / APP_NAME
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def default_download_dir():
+    downloads = Path.home() / "Downloads"
+    return str(downloads if downloads.is_dir() else Path.home())
+
+
+def _exe(name):
+    return name + ".exe" if sys.platform == "win32" else name
+
+
+_binary_cache = {}
+BINARY_CACHE_SECONDS = 10
+
+
+def find_binary(name):
+    """
+    Cherche un programme dans bin/ (à côté de l'appli) puis dans le PATH.
+    Le résultat est gardé quelques secondes : l'interface le demande souvent.
+    """
+    cached = _binary_cache.get(name)
+    if cached and time.monotonic() - cached[0] < BINARY_CACHE_SECONDS:
+        return cached[1]
+    found = None
+    for base in (app_dir() / "bin", resource_dir() / "bin", app_dir()):
+        candidate = base / _exe(name)
+        if candidate.is_file():
+            found = str(candidate)
+            break
+    found = found or shutil.which(name)
+    _binary_cache[name] = (time.monotonic(), found)
+    return found
+
+
+def find_ffmpeg():
+    return find_binary("ffmpeg")
+
+
+def find_ffprobe():
+    return find_binary("ffprobe")
+
+
+def find_js_runtimes():
+    """Runtimes JavaScript utilisables par yt-dlp (nécessaires pour YouTube)."""
+    found = {}
+    for name in JS_RUNTIMES:
+        path = find_binary("qjs" if name == "quickjs" else name)
+        if path:
+            found[name] = path
+    return found
+
+
+def find_tor():
+    """tor.exe embarqué sous Windows, sinon le tor installé sur le système."""
+    if sys.platform == "win32":
+        bundled = resource_dir() / TOR_BUNDLE / "tor.exe"
+        if bundled.is_file():
+            return str(bundled)
+    return find_binary("tor")
+
+
+def open_in_file_manager(path):
+    """Ouvre le dossier (en sélectionnant le fichier si possible)."""
+    import subprocess
+
+    path = os.path.abspath(path)
+    try:
+        if sys.platform == "win32":
+            if os.path.isfile(path):
+                subprocess.Popen(["explorer", "/select,", path])
+            else:
+                os.startfile(path)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", path] if os.path.isfile(path) else ["open", path])
+        else:
+            folder = path if os.path.isdir(path) else os.path.dirname(path)
+            subprocess.Popen(["xdg-open", folder])
+    except OSError:
+        pass

@@ -1,0 +1,212 @@
+# Textes de l'interface (français / anglais)
+import locale
+
+_lang = "en"
+
+STRINGS = {
+    # --- général ---
+    "app.tagline": ("Colle un lien de vidéo ou de playlist pour commencer",
+                    "Paste a video or playlist link to get started"),
+    "app.sites": ("YouTube, Vimeo, SoundCloud, Twitch… et plus de 1000 autres sites",
+                  "YouTube, Vimeo, SoundCloud, Twitch… and 1000+ other sites"),
+    "url.placeholder": ("Lien de la vidéo ou de la playlist", "Video or playlist link"),
+    "url.empty": ("Entre d'abord un lien.", "Please enter a link first."),
+    "btn.search": ("Rechercher", "Search"),
+    "btn.download": ("Télécharger", "Download"),
+    "btn.download_all": ("Tout télécharger", "Download all"),
+    "btn.downloads": ("Téléchargements", "Downloads"),
+    "btn.settings": ("Réglages", "Settings"),
+    "btn.change": ("Changer", "Change"),
+    "btn.close": ("Fermer", "Close"),
+    "btn.browse": ("Parcourir", "Browse"),
+    "chk.playlist": ("Playlist entière", "Whole playlist"),
+    "search.running": ("Recherche des infos…", "Fetching info…"),
+    "search.failed": ("Impossible de récupérer les infos de ce lien.", "Could not get info for this link."),
+    "search.no_formats": ("Aucun format téléchargeable trouvé pour ce lien.", "No downloadable format found for this link."),
+    "search.empty_playlist": ("Cette playlist ne contient aucune vidéo accessible.", "This playlist has no available video."),
+
+    # --- infos vidéo ---
+    "info.uploader": ("Auteur : {v}", "Uploader: {v}"),
+    "info.duration": ("Durée : {v}", "Duration: {v}"),
+    "info.date": ("Date : {v}", "Date: {v}"),
+    "info.size": ("Taille estimée : {v}", "Estimated size: {v}"),
+    "info.playlist": ("Playlist · {n} vidéos", "Playlist · {n} videos"),
+    "info.unknown": ("inconnue", "unknown"),
+    "info.unknown_m": ("inconnu", "unknown"),
+
+    # --- options ---
+    "opt.title": ("Options de téléchargement", "Download options"),
+    "opt.dest": ("Dossier : {v}", "Folder: {v}"),
+    "kind.video": ("Vidéo", "Video"),
+    "kind.audio": ("Audio", "Audio"),
+    "preset.mp4": ("MP4 (compatible)", "MP4 (compatible)"),
+    "preset.mkv": ("MKV (qualité max)", "MKV (best quality)"),
+    "preset.webm": ("WebM", "WebM"),
+    "preset.direct": ("Original", "Original"),
+    "preset.mp3": ("MP3", "MP3"),
+    "preset.m4a": ("M4A (AAC)", "M4A (AAC)"),
+    "preset.opus": ("Opus", "Opus"),
+    "preset.flac": ("FLAC", "FLAC"),
+    "preset.wav": ("WAV", "WAV"),
+    "preset.original": ("Original", "Original"),
+    "desc.mp4": ("H.264 + AAC : lisible partout (TV, téléphone, montage). Réencodé seulement si nécessaire.",
+                 "H.264 + AAC: plays everywhere (TV, phone, editing). Re-encoded only when needed."),
+    "desc.mkv": ("Meilleurs flux disponibles (AV1 / VP9), sans réencodage. Idéal avec VLC ou mpv.",
+                 "Best available streams (AV1 / VP9), no re-encoding. Great with VLC or mpv."),
+    "desc.webm": ("VP9 / AV1 + Opus, le format natif du web, sans réencodage.",
+                  "VP9 / AV1 + Opus, the web's native format, no re-encoding."),
+    "desc.direct": ("Fichier fourni par le site, sans fusion ni conversion (ffmpeg introuvable).",
+                    "File as served by the site, no merging or conversion (ffmpeg not found)."),
+    "desc.mp3": ("Le format audio universel, converti avec ffmpeg.",
+                 "The universal audio format, converted with ffmpeg."),
+    "desc.m4a": ("AAC : meilleur que le MP3 à débit égal, lu par tous les appareils récents.",
+                 "AAC: better than MP3 at the same bitrate, plays on all recent devices."),
+    "desc.opus": ("Le meilleur rapport qualité / taille. Aucun réencodage si la source est en Opus.",
+                  "Best quality / size ratio. No re-encoding when the source is Opus."),
+    "desc.flac": ("Sans perte : gros fichier, mais aucune qualité gagnée par rapport à la source.",
+                  "Lossless: large file, but no quality gained over the source."),
+    "desc.wav": ("PCM non compressé, pratique pour le montage audio ou le DJing.",
+                 "Uncompressed PCM, handy for audio editing or DJing."),
+    "desc.original": ("La piste audio telle quelle, sans aucune conversion.",
+                      "The audio track as is, without any conversion."),
+    "desc.reencode": ("Pas de H.264 à cette résolution : la vidéo sera réencodée (lent).",
+                      "No H.264 at this resolution: the video will be re-encoded (slow)."),
+    "q.best": ("Meilleure", "Best"),
+    "q.auto": ("Auto", "Auto"),
+    "q.lossless": ("Sans perte", "Lossless"),
+    "q.source": ("Source (~{v} kbps)", "Source (~{v} kbps)"),
+    "q.source_plain": ("Source", "Source"),
+    "q.kbps": ("{v} kbps", "{v} kbps"),
+
+    # --- file de téléchargement ---
+    "queue.title": ("Téléchargements", "Downloads"),
+    "queue.empty": ("Aucun téléchargement pour l'instant.\nLes vidéos ajoutées apparaîtront ici.",
+                    "No downloads yet.\nAdded videos will show up here."),
+    "queue.pause_all": ("Tout mettre en pause", "Pause all"),
+    "queue.resume_all": ("Tout reprendre", "Resume all"),
+    "queue.clear": ("Nettoyer", "Clear done"),
+    "queue.added": ("Ajouté à la file", "Added to the queue"),
+    "queue.added_n": ("{n} vidéos ajoutées à la file", "{n} videos added to the queue"),
+    "queue.summary.active": ("{n} en cours", "{n} active"),
+    "queue.summary.queued": ("{n} en attente", "{n} queued"),
+    "queue.summary.paused": ("{n} en pause", "{n} paused"),
+    "queue.summary.done": ("{n} terminé(s)", "{n} done"),
+    "queue.summary.error": ("{n} en erreur", "{n} failed"),
+    "queue.idle": ("Aucun téléchargement en cours", "No download in progress"),
+    "queue.all_done": ("Tous les téléchargements sont terminés", "All downloads are complete"),
+    "state.queued": ("En attente", "Queued"),
+    "state.paused": ("En pause", "Paused"),
+    "state.paused_at": ("En pause · {v}", "Paused · {v}"),
+    "state.done": ("Terminé", "Done"),
+    "state.done_size": ("Terminé · {v}", "Done · {v}"),
+    "state.error": ("Erreur : {v}", "Error: {v}"),
+    "state.pausing": ("Mise en pause…", "Pausing…"),
+    "state.removing": ("Annulation…", "Cancelling…"),
+    "state.interrupted": ("Interrompu · {v}", "Interrupted · {v}"),
+    "phase.extract": ("Préparation…", "Preparing…"),
+    "phase.download": ("Téléchargement", "Downloading"),
+    "phase.part": ("fichier {i}/{n}", "file {i}/{n}"),
+    "phase.eta": ("reste {v}", "{v} left"),
+    "step.merge": ("Fusion audio + vidéo…", "Merging audio + video…"),
+    "step.convert": ("Conversion audio…", "Converting audio…"),
+    "step.recode": ("Réencodage H.264", "Re-encoding to H.264"),
+    "step.remux": ("Changement de conteneur…", "Remuxing…"),
+    "step.metadata": ("Ajout des métadonnées…", "Adding metadata…"),
+    "step.thumbnail": ("Ajout de la miniature…", "Embedding thumbnail…"),
+    "step.finish": ("Finalisation…", "Finishing…"),
+    "tip.pause": ("Pause", "Pause"),
+    "tip.resume": ("Reprendre", "Resume"),
+    "tip.retry": ("Réessayer", "Retry"),
+    "tip.remove": ("Retirer", "Remove"),
+    "tip.folder": ("Ouvrir le dossier", "Open folder"),
+
+    # --- erreurs de téléchargement ---
+    "err.tor_off": ("Tor n'est pas connecté. Active Tor puis réessaie (ce téléchargement a été demandé via Tor).",
+                    "Tor is not connected. Enable Tor and retry (this download was requested through Tor)."),
+    "err.ffmpeg": ("ffmpeg est introuvable : impossible de fusionner ou convertir.",
+                   "ffmpeg not found: cannot merge or convert."),
+    "err.encoder": ("Ce ffmpeg ne sait pas encoder en H.264 (libx264 absent).",
+                    "This ffmpeg build cannot encode H.264 (libx264 missing)."),
+    "err.recode": ("Le réencodage ffmpeg a échoué : {v}", "ffmpeg re-encoding failed: {v}"),
+    "err.no_file": ("Le fichier final est introuvable.", "The final file could not be found."),
+    "err.unknown": ("Erreur inattendue : {v}", "Unexpected error: {v}"),
+
+    # --- Tor ---
+    "tor.label": ("Tor", "Tor"),
+    "tor.off": ("Tor désactivé — connexion directe", "Tor off — direct connection"),
+    "tor.starting": ("Démarrage de Tor…", "Starting Tor…"),
+    "tor.bootstrap": ("Connexion au réseau Tor… {v} %", "Connecting to the Tor network… {v}%"),
+    "tor.checking": ("Tor démarré, vérification de la connexion…", "Tor started, checking the connection…"),
+    "tor.on": ("Connecté via Tor · IP de sortie : {v}", "Connected through Tor · exit IP: {v}"),
+    "tor.on_unverified": ("Tor démarré (IP de sortie non vérifiée)", "Tor started (exit IP not verified)"),
+    "tor.missing": ("Tor est introuvable. Installe Tor ou place tor dans le dossier bin/.",
+                    "Tor not found. Install Tor or put tor in the bin/ folder."),
+    "tor.failed": ("Tor n'a pas pu démarrer : {v}", "Tor could not start: {v}"),
+    "tor.timeout": ("Tor met trop de temps à se connecter.", "Tor is taking too long to connect."),
+    "tor.stopped": ("Tor s'est arrêté de façon inattendue.", "Tor stopped unexpectedly."),
+
+    # --- réglages ---
+    "set.title": ("Réglages", "Settings"),
+    "set.folder": ("Dossier de téléchargement", "Download folder"),
+    "set.choose_folder": ("Choisis le dossier de téléchargement", "Choose the download folder"),
+    "set.appearance": ("Apparence", "Appearance"),
+    "set.appearance.system": ("Système", "System"),
+    "set.appearance.light": ("Clair", "Light"),
+    "set.appearance.dark": ("Sombre", "Dark"),
+    "set.language": ("Langue", "Language"),
+    "set.language.auto": ("Auto", "Auto"),
+    "set.language.note": ("Le changement de langue s'applique au prochain démarrage.",
+                          "The language change applies on next launch."),
+    "set.concurrent": ("Téléchargements simultanés", "Simultaneous downloads"),
+    "set.thumbnail": ("Intégrer la miniature (pochette)", "Embed thumbnail (cover art)"),
+    "set.metadata": ("Intégrer les métadonnées (titre, auteur, chapitres)", "Embed metadata (title, artist, chapters)"),
+    "set.auto_update": ("Vérifier les mises à jour au démarrage", "Check for updates on startup"),
+    "set.updates": ("Mises à jour", "Updates"),
+    "set.check_now": ("Vérifier maintenant", "Check now"),
+    "set.components": ("Composants", "Components"),
+    "set.found": ("trouvé", "found"),
+    "set.missing": ("introuvable", "not found"),
+    "set.versions": ("{app} {v} · yt-dlp {y}", "{app} {v} · yt-dlp {y}"),
+
+    # --- mises à jour ---
+    "upd.checking": ("Recherche de mises à jour…", "Checking for updates…"),
+    "upd.none": ("Tout est à jour.", "Everything is up to date."),
+    "upd.failed": ("Vérification impossible : {v}", "Update check failed: {v}"),
+    "upd.app": ("Nouvelle version {v} disponible — clique pour la télécharger",
+                "New version {v} available — click to download"),
+    "upd.ytdlp_downloading": ("Mise à jour de yt-dlp {v}…", "Updating yt-dlp {v}…"),
+    "upd.ytdlp_done": ("yt-dlp {v} installé — redémarre l'appli pour l'utiliser",
+                       "yt-dlp {v} installed — restart the app to use it"),
+
+    # --- barre d'état ---
+    "status.ffmpeg_missing": ("ffmpeg introuvable : fusion et conversion désactivées",
+                              "ffmpeg not found: merging and conversion disabled"),
+    "status.js_missing": ("Aucun runtime JavaScript (Deno / Node) : YouTube peut être limité",
+                          "No JavaScript runtime (Deno / Node): YouTube may be limited"),
+}
+
+
+def detect_language():
+    try:
+        code = (locale.getlocale()[0] or "").lower()
+    except (ValueError, TypeError):
+        code = ""
+    return "fr" if code.startswith("fr") else "en"
+
+
+def set_language(lang):
+    global _lang
+    _lang = detect_language() if lang not in ("fr", "en") else lang
+    return _lang
+
+
+def get_language():
+    return _lang
+
+
+def t(key, **kwargs):
+    entry = STRINGS.get(key)
+    if entry is None:
+        return key
+    text = entry[0 if _lang == "fr" else 1]
+    return text.format(**kwargs) if kwargs else text

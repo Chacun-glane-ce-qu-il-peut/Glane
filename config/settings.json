@@ -1,1 +1,14 @@
-// Fichier de configuration (version, options...)
+{
+  "app_name": "WebVidDL",
+  "version": "1.0.0",
+  "github_repo": "Synthettikk/appli-yt-dlp",
+  "defaults": {
+    "language": "auto",
+    "appearance": "system",
+    "download_dir": "",
+    "max_concurrent": 1,
+    "embed_thumbnail": true,
+    "embed_metadata": true,
+    "auto_update": true
+  }
+}
