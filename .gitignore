@@ -9,4 +9,3 @@ dist/
 .webviddl-tmp/
 /bin/
 *.spec
-diagnose.log
