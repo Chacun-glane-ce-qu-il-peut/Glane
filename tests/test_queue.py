@@ -164,3 +164,39 @@ def test_clear_done(tmp_path):
     assert wait_for(lambda: all(item.state == DONE for item in queue.snapshot()))
     queue.clear_done()
     assert queue.snapshot() == []
+
+
+def test_tor_download_is_retried_on_other_circuits(tmp_path):
+    proxies = []
+
+    class BlockedTwice(FakeDownloader):
+        def download(self, item, proxy, cancel_event, on_update):
+            proxies.append(proxy)
+            if len(proxies) < 3:
+                raise DownloadFailed("Video unavailable")
+            return super().download(item, proxy, cancel_event, on_update)
+
+    counter = iter(range(100))
+    queue = DownloadQueue(BlockedTwice(), proxy_for=lambda item: f"socks5h://c{next(counter)}:x@127.0.0.1:9050",
+                          store_path=str(tmp_path / "queue.json"))
+    item = DownloadItem("http://x/1", "video", dict(SPEC), str(tmp_path), use_tor=True)
+    queue.add(item)
+    assert wait_for(lambda: item.state == DONE)
+    assert len(set(proxies)) == 3  # un circuit différent à chaque tentative
+
+
+def test_tor_download_gives_up_after_all_circuits(tmp_path):
+    class Blocked(FakeDownloader):
+        def download(self, item, proxy, cancel_event, on_update):
+            self.started.append(proxy)
+            raise DownloadFailed("Video unavailable")
+
+    queue = DownloadQueue(Blocked(), proxy_for=lambda item: "socks5h://a:x@127.0.0.1:9050",
+                          store_path=str(tmp_path / "queue.json"), tor_attempts=3)
+    tor_item = DownloadItem("http://x/1", "video", dict(SPEC), str(tmp_path), use_tor=True)
+    direct_item = DownloadItem("http://x/2", "video", dict(SPEC), str(tmp_path))
+    queue.add([tor_item, direct_item])
+    assert wait_for(lambda: tor_item.state == ERROR and direct_item.state == ERROR)
+    assert len(queue.downloader.started) == 3 + 1  # 3 essais via Tor, 1 seul en direct
+    assert "Video unavailable" in tor_item.error and "3 circuits" in tor_item.error
+    assert direct_item.error == "Video unavailable"

@@ -1,6 +1,7 @@
 # Gestion de la connexion via Tor
 import logging
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -40,6 +41,16 @@ class TorProxy:
         pas par le DNS de la machine.
         """
         return f"socks5h://127.0.0.1:{self.port}" if self.running else None
+
+    def new_circuit_url(self):
+        """
+        Comme proxy_url, mais avec un identifiant SOCKS aléatoire : Tor fait passer
+        chaque identifiant par un circuit différent, donc par une autre adresse IP
+        de sortie. Utile quand un site (YouTube...) bloque la sortie en cours.
+        """
+        if not self.running:
+            return None
+        return f"socks5h://wv{secrets.token_hex(6)}:x@127.0.0.1:{self.port}"
 
     def available(self):
         return paths.find_tor() is not None

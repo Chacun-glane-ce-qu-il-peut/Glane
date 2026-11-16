@@ -408,8 +408,13 @@ class GUI:
         self.video_info = None
         self.search_button.configure(state="disabled")  # block multiple requests and threads
         self.set_options_enabled(False)
+        self.text_search.configure(text=t("search.running"))
         self.show_page("search")  # launch the waiting animation
         self.controller.event_on_click_search(url, bool(self.playlist_check.get()), self.search_token)
+
+    def set_search_text(self, message, token):
+        if token == self.search_token and self.searching:
+            self.text_search.configure(text=message)
 
     def search_done(self, token, infos=None, tree=None, error=None):
         """Appelé par le controller quand la recherche est terminée (succès ou erreur)."""
@@ -686,7 +691,7 @@ class GUI:
     # ------------------------------------------------------------------
     def open_settings(self):
         if getattr(self, "settings_dialog", None) is not None and self.settings_dialog.winfo_exists():
-            self.settings_dialog.focus()
+            self.settings_dialog.show()  # déjà ouverte (peut-être cachée ou derrière) : on la ramène devant
             return
         self.settings_dialog = SettingsDialog(self)
 

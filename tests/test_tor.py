@@ -60,3 +60,72 @@ def test_missing_tor(monkeypatch):
 def test_bundled_tor_path_exists():
     bundle = paths.resource_dir() / paths.TOR_BUNDLE / "tor.exe"
     assert os.path.isfile(bundle)
+
+
+def socks5_server(seen):
+    """Mini proxy SOCKS5 avec identifiant / mot de passe, comme celui de Tor."""
+    import socket
+    import threading
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    def pipe(source, target):
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+        except OSError:
+            pass
+        finally:
+            target.close()
+
+    def handle(client):
+        client.recv(64)                                            # méthodes proposées
+        client.sendall(b"\x05\x02")                                # on exige identifiant / mot de passe
+        auth = client.recv(600)
+        seen.append(auth[2:2 + auth[1]].decode())
+        client.sendall(b"\x01\x00")
+        request = client.recv(600)
+        assert request[3] == 3                                     # nom de domaine : résolu par le proxy (socks5h)
+        host = request[5:5 + request[4]].decode()
+        port = int.from_bytes(request[5 + request[4]:7 + request[4]], "big")
+        target = socket.create_connection((host, port))
+        client.sendall(b"\x05\x00\x00\x01" + bytes(6))
+        threading.Thread(target=pipe, args=(client, target), daemon=True).start()
+        threading.Thread(target=pipe, args=(target, client), daemon=True).start()
+
+    def serve():
+        while True:
+            try:
+                client, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=handle, args=(client,), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener
+
+
+def test_each_circuit_url_uses_its_own_socks_identity(tmp_path, monkeypatch, server, settings):
+    from app.downloader import Downloader
+
+    seen = []
+    listener = socks5_server(seen)
+    install_fake_tor(tmp_path, monkeypatch,
+                     'echo "Nov 16 12:00:03.000 [notice] Bootstrapped 100% (done): Done"\nexec sleep 60')
+    tor = TorProxy()
+    tor.start()
+    try:
+        tor.port = listener.getsockname()[1]  # le faux tor n'écoute pas : on vise le mini proxy
+        first, second = tor.new_circuit_url(), tor.new_circuit_url()
+        assert first != second and first.startswith("socks5h://wv")
+        downloader = Downloader(settings)
+        url = server.url("clip.mp4").replace("127.0.0.1", "localhost")
+        assert downloader.get_infos(url, first)["title"] == "clip"
+        assert downloader.get_infos(url, second)["title"] == "clip"
+        assert len(set(seen)) == 2  # deux identifiants = deux circuits Tor
+    finally:
+        tor.stop()
+        listener.close()
+    assert tor.new_circuit_url() is None
