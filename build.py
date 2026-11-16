@@ -5,6 +5,8 @@
 #
 # Si un dossier bin/ existe à la racine du projet (ffmpeg, ffprobe, deno...), il est
 # copié à côté de l'exécutable : l'utilisateur final n'a alors rien à installer.
+# `python fetch_binaries.py` remplit ce dossier ; `--require-bin` fait échouer le
+# build s'il manque un programme (utilisé pour les releases).
 import os
 import shutil
 import subprocess
@@ -15,8 +17,18 @@ NAME = "WebVidDL"
 TOR_DIR = os.path.join("tor bundle", "tor-expert-bundle-windows-x86_64-14.5.3", "tor")
 
 
+REQUIRED_BINARIES = ("ffmpeg", "ffprobe", "deno")
+
+
 def main():
     onefile = "--onefile" in sys.argv[1:]
+    bin_dir = os.path.join(ROOT, "bin")
+    if "--require-bin" in sys.argv[1:]:
+        extension = ".exe" if sys.platform == "win32" else ""
+        missing = [name for name in REQUIRED_BINARIES
+                   if not os.path.isfile(os.path.join(bin_dir, name + extension))]
+        if missing:
+            sys.exit(f"bin/ incomplet, il manque : {', '.join(missing)} (lance python fetch_binaries.py)")
     data = lambda source, target: ["--add-data", f"{source}{os.pathsep}{target}"]
     command = [
         sys.executable, "-m", "PyInstaller", "main.py",
@@ -36,8 +48,7 @@ def main():
         command += data(TOR_DIR, TOR_DIR)   # tor.exe embarqué
     subprocess.run(command, cwd=ROOT, check=True)
 
-    # programmes externes fournis par le développeur (ffmpeg, deno...)
-    bin_dir = os.path.join(ROOT, "bin")
+    # programmes externes (ffmpeg, deno...)
     if os.path.isdir(bin_dir):
         target = os.path.join(ROOT, "dist", "bin" if onefile else os.path.join(NAME, "bin"))
         shutil.copytree(bin_dir, target, dirs_exist_ok=True)

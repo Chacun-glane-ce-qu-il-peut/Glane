@@ -56,7 +56,8 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Programmes externes (cherchés dans un dossier `bin/` à côté de l'appli, puis dans le `PATH`) :
+Programmes externes (cherchés dans un dossier `bin/` à côté de l'appli, puis dans le `PATH`).
+Sous Windows, `python fetch_binaries.py` télécharge ffmpeg et Deno dans `bin/` :
 
 | Programme        | Rôle                                                                                   |
 |------------------|----------------------------------------------------------------------------------------|
@@ -69,16 +70,28 @@ La fenêtre des réglages indique lesquels ont été trouvés.
 ### Exécutable autonome
 
 ```bash
+python fetch_binaries.py
+```
+
+```bash
 python build.py
 ```
 
-Crée `dist/WebVidDL/` avec PyInstaller (`--onefile` pour un fichier unique, plus lent à démarrer).
-Si un dossier `bin/` contenant ffmpeg, ffprobe et deno existe à la racine du projet, il est copié à
-côté de l'exécutable : l'utilisateur final n'a alors rien à installer.
+`fetch_binaries.py` télécharge dans `bin/` les programmes Windows dont l'appli a besoin : **ffmpeg**
+et **ffprobe** ([yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds)) et **Deno**
+([denoland/deno](https://github.com/denoland/deno)), en vérifiant l'empreinte SHA-256 publiée avec
+chaque release. `build.py` crée ensuite `dist/WebVidDL/` avec PyInstaller (`--onefile` pour un
+fichier unique, plus lent à démarrer) et copie `bin/` à côté de l'exécutable : avec le `tor.exe`
+déjà embarqué, l'utilisateur final n'a rien à installer. Ces programmes pèsent lourd (plus de
+100 Mo) : c'est le prix d'un exécutable vraiment autonome.
 
-Le workflow GitHub Actions `.github/workflows/build.yml` lance les tests et construit l'exécutable
-Windows ; pousser un tag `v1.2.3` publie le zip dans une release (pense à mettre le même numéro dans
-`config/settings.json`, c'est lui que l'updater compare).
+`bin/` sert aussi quand on lance l'appli depuis les sources, et n'est pas versionné.
+ffmpeg est distribué sous licence GPL (sa licence est copiée dans `bin/ffmpeg-LICENSE.txt`),
+Deno sous licence MIT.
+
+Le workflow GitHub Actions `.github/workflows/build.yml` lance les tests, télécharge ffmpeg et Deno,
+puis construit l'exécutable Windows ; pousser un tag `v1.2.3` publie le zip dans une release (pense
+à mettre le même numéro dans `config/settings.json`, c'est lui que l'updater compare).
 
 ### Tests
 
@@ -153,12 +166,18 @@ yt-dlp needs for YouTube) and **Tor** (the bundled `tor.exe` is used on Windows)
 ### Standalone executable
 
 ```bash
+python fetch_binaries.py
+```
+
+```bash
 python build.py
 ```
 
-Builds `dist/WebVidDL/` with PyInstaller (`--onefile` for a single file). A `bin/` folder at the
-project root (ffmpeg, ffprobe, deno) is copied next to the executable. The GitHub Actions workflow
-runs the tests and builds the Windows executable; pushing a `v1.2.3` tag publishes it as a release.
+`fetch_binaries.py` downloads the Windows programs the app needs into `bin/` (**ffmpeg**, ffprobe
+and **Deno**, SHA-256 verified); `build.py` then builds `dist/WebVidDL/` with PyInstaller
+(`--onefile` for a single file) and copies `bin/` next to the executable, so end users have nothing
+to install. The GitHub Actions workflow runs the tests, fetches the binaries and builds the Windows
+executable; pushing a `v1.2.3` tag publishes it as a release.
 
 ### Tests
 

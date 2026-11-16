@@ -33,7 +33,16 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
-      - run: python build.py
+      - name: Fetch ffmpeg and Deno
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python fetch_binaries.py
+      - name: Check the bundled programs run
+        run: |
+          ./bin/ffmpeg.exe -version
+          ./bin/ffprobe.exe -version
+          ./bin/deno.exe --version
+      - run: python build.py --require-bin
       - name: Zip
         run: Compress-Archive -Path dist/WebVidDL -DestinationPath WebVidDL-windows.zip
       - uses: actions/upload-artifact@v4
