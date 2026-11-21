@@ -209,6 +209,8 @@ STRINGS = {
 
     # --- mises à jour ---
     "upd.checking": ("Recherche de mises à jour…", "Checking for updates…"),
+    "upd.repo_unreachable": ("le dépôt GitHub {v} est introuvable ou privé, les nouvelles versions ne peuvent pas être détectées",
+                             "the GitHub repository {v} cannot be found or is private, new versions cannot be detected"),
     "upd.none": ("Tout est à jour.", "Everything is up to date."),
     "upd.failed": ("Vérification impossible : {v}", "Update check failed: {v}"),
     "upd.app": ("Nouvelle version {v} disponible — clique pour la télécharger",

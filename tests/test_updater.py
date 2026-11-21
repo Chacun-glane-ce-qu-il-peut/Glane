@@ -34,9 +34,13 @@ def pypi(monkeypatch):
 
     def fake_json(url, **kwargs):
         if "api.github.com" in url:
-            if state.get("release") is None:
+            if url.endswith("/releases/latest"):
+                if state.get("release") is None:
+                    raise net.NetError("HTTP Error 404: Not Found")
+                return state["release"]
+            if state.get("private"):  # dépôt privé : GitHub répond 404 aux visiteurs anonymes
                 raise net.NetError("HTTP Error 404: Not Found")
-            return state["release"]
+            return {"full_name": "x"}
         package = url.split("/pypi/")[1].split("/")[0]
         data = wheels[package]
         digest = "0" * 64 if state["corrupt"] else hashlib.sha256(data).hexdigest()
@@ -69,6 +73,12 @@ def test_check_app(settings, pypi):
     assert app_updater.check_app() is None  # déjà à jour
     pypi["release"] = {"tag_name": "v99.0.0", "html_url": "https://example.org/r", "body": "Nouveautés"}
     assert app_updater.check_app() == {"version": "99.0.0", "url": "https://example.org/r", "notes": "Nouveautés"}
+
+
+def test_private_repository_is_reported(settings, pypi):
+    pypi["private"] = True
+    with pytest.raises(net.NetError, match="introuvable ou privé"):
+        updater.Updater(settings).check_app()
 
 
 def test_install_ytdlp_and_activate(settings, pypi, monkeypatch):
