@@ -15,14 +15,14 @@ log = logging.getLogger(__name__)
 QUEUED, ACTIVE, PAUSED, DONE, ERROR = "queued", "active", "paused", "done", "error"
 
 # champs enregistrés dans queue.json
-PERSISTED = ("id", "url", "title", "spec", "dest_dir", "use_tor", "state", "progress", "downloaded",
+PERSISTED = ("id", "url", "title", "spec", "dest_dir", "via", "state", "progress", "downloaded",
              "total", "error", "filepath", "format_id", "thumbnail", "duration", "added", "keep_title")
 
 
 class DownloadItem:
     """Un téléchargement de la file."""
 
-    def __init__(self, url, title, spec, dest_dir, use_tor=False, thumbnail="", duration=None,
+    def __init__(self, url, title, spec, dest_dir, via=None, thumbnail="", duration=None,
                  keep_title=False):
         self.id = uuid.uuid4().hex[:12]
         self.url = url
@@ -31,7 +31,7 @@ class DownloadItem:
         self.keep_title = bool(keep_title and title)
         self.spec = spec
         self.dest_dir = dest_dir
-        self.use_tor = use_tor
+        self.via = via           # None (connexion directe), "tor" ou "proxy"
         self.thumbnail = thumbnail or ""
         self.duration = duration
         self.added = time.time()
@@ -64,7 +64,8 @@ class DownloadItem:
     @classmethod
     def from_dict(cls, data):
         item = cls(data["url"], data.get("title"), data["spec"], data["dest_dir"],
-                   use_tor=bool(data.get("use_tor")), thumbnail=data.get("thumbnail"),
+                   via=data.get("via") or ("tor" if data.get("use_tor") else None),  # ancien format
+                   thumbnail=data.get("thumbnail"),
                    duration=data.get("duration"), keep_title=bool(data.get("keep_title")))
         for key in ("id", "state", "progress", "downloaded", "total", "error", "filepath",
                     "format_id", "added"):
@@ -225,7 +226,7 @@ class DownloadQueue:
         Lance le téléchargement. Via Tor, un échec vient souvent de l'adresse de sortie
         (refusée par le site) : proxy_for donne un nouveau circuit à chaque tentative.
         """
-        attempts = self.tor_attempts if item.use_tor else 1
+        attempts = self.tor_attempts if item.via == "tor" else 1
         for attempt in range(1, attempts + 1):
             proxy = self.proxy_for(item)
             try:

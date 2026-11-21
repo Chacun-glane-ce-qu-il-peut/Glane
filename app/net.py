@@ -63,3 +63,20 @@ def http_get_json(url, proxy=None, timeout=20, headers=None):
         return json.loads(http_get(url, proxy=proxy, timeout=timeout, headers=headers).decode("utf-8"))
     except ValueError as e:
         raise NetError(f"invalid JSON: {e}") from e
+
+
+def exit_ip(proxy=None, timeout=20):
+    """
+    Adresse IP publique vue depuis Internet à travers `proxy`. On essaie le service
+    de Tor (qui marche aussi hors Tor) puis ipify. Lève NetError si les deux échouent.
+    """
+    try:
+        data = http_get_json("https://check.torproject.org/api/ip", proxy=proxy, timeout=timeout)
+        if data.get("IP"):
+            return str(data["IP"])
+    except NetError as e:
+        log.info("check.torproject.org injoignable : %s", e)
+    try:
+        return http_get("https://api.ipify.org", proxy=proxy, timeout=timeout).decode("ascii").strip()
+    except UnicodeDecodeError as e:
+        raise NetError("invalid response") from e

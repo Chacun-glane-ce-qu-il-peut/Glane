@@ -34,6 +34,7 @@ def main():
     from app.downloader import Downloader
     from app.formatter import Formatter
     from app.gui import GUI
+    from app.network import TOR_ATTEMPTS, Network
     from app.queue_manager import DownloadQueue
     from app.settings import Settings
     from app.tor_proxy import TorProxy
@@ -43,12 +44,13 @@ def main():
 
     formatter = Formatter()
     downloader = Downloader(settings)
-    tor_proxy = TorProxy()
+    network = Network(settings, TorProxy())
     gui = GUI(settings, formatter)
-    controller = Controller(gui, downloader, formatter, tor_proxy, None, settings, updater.Updater(settings))
+    controller = Controller(gui, downloader, formatter, network, None, settings, updater.Updater(settings))
     controller.queue = DownloadQueue(downloader, controller.proxy_for,
                                      max_concurrent=lambda: settings.max_concurrent,
-                                     store_path=str(paths.user_data_dir() / "queue.json"))
+                                     store_path=str(paths.user_data_dir() / "queue.json"),
+                                     tor_attempts=TOR_ATTEMPTS)
     gui.controller = controller  # Set the controller in the GUI
     controller.start()
 

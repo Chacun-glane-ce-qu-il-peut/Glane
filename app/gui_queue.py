@@ -264,7 +264,7 @@ class QueueRow(CTkFrame):
 
         if item.thumbnail and item.thumbnail != self.thumbnail_url:
             self.thumbnail_url = item.thumbnail
-            self.panel.gui.controller.request_thumbnail(item.thumbnail, item.use_tor, THUMB_SIZE,
+            self.panel.gui.controller.request_thumbnail(item.thumbnail, item.via, THUMB_SIZE,
                                                         self.set_thumbnail)
 
     def set_thumbnail(self, image):

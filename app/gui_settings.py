@@ -1,10 +1,12 @@
-# Fenêtre des réglages
+# Fenêtre des réglages (3 onglets : Général, Connexion, À propos)
 from customtkinter import (
     CTkButton,
+    CTkEntry,
     CTkFrame,
     CTkLabel,
     CTkSegmentedButton,
     CTkSwitch,
+    CTkTabview,
     CTkToplevel,
     filedialog,
     set_appearance_mode,
@@ -12,8 +14,10 @@ from customtkinter import (
 
 from app import paths, theme
 from app.i18n import t
+from app.network import PROXY, TOR
 
 WIDTH = 520
+TABS_HEIGHT = 470
 
 
 class SettingsDialog(CTkToplevel):
@@ -25,12 +29,35 @@ class SettingsDialog(CTkToplevel):
         self.resizable(False, False)
         self.transient(gui.root)
         self.grid_columnconfigure(0, weight=1)
-        self.row = 0
+        self.rows = {}  # prochaine ligne libre de chaque onglet
 
+        self.tabs = CTkTabview(self, width=WIDTH, height=TABS_HEIGHT, fg_color=theme.BG,
+                               segmented_button_selected_color=theme.ACCENT)
+        self.tabs.grid(row=0, column=0, padx=12, pady=(4, 0), sticky="nsew")
+        self.build_general(self.new_tab("set.tab.general"))
+        self.build_connection(self.new_tab("set.tab.connection"))
+        self.build_about(self.new_tab("set.tab.about"))
+
+        CTkButton(self, text=t("btn.close"), width=110, height=34, corner_radius=17,
+                  command=self.close).grid(row=1, column=0, pady=(10, 16))
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+        self.update_idletasks()
+        self.center()
+        self.after(100, self.lift)
+
+    # -------------------------------------------------------------------- onglets
+    def new_tab(self, text_key):
+        tab = self.tabs.add(t(text_key))
+        tab.grid_columnconfigure(0, weight=1)
+        self.rows[tab] = 0
+        return tab
+
+    def build_general(self, tab):
         # --- dossier de téléchargement ---
-        self.section("set.folder")
-        folder = CTkFrame(self, fg_color="transparent")
-        self.add(folder)
+        self.section(tab, "set.folder", first=True)
+        folder = CTkFrame(tab, fg_color="transparent")
+        self.add(tab, folder)
         folder.grid_columnconfigure(0, weight=1)
         self.folder_label = CTkLabel(folder, text="", font=theme.font(12), text_color=theme.MUTED, anchor="w")
         self.folder_label.grid(row=0, column=0, sticky="w")
@@ -40,31 +67,65 @@ class SettingsDialog(CTkToplevel):
 
         # --- apparence / langue / téléchargements simultanés ---
         self.appearance_labels = {t(f"set.appearance.{key}"): key for key in ("system", "light", "dark")}
-        self.segmented("set.appearance", self.appearance_labels, self.settings.get("appearance"),
+        self.segmented(tab, "set.appearance", self.appearance_labels, self.settings.get("appearance"),
                        self.on_appearance)
         self.language_labels = {t("set.language.auto"): "auto", "Français": "fr", "English": "en"}
-        self.segmented("set.language", self.language_labels, self.settings.get("language"), self.on_language)
-        self.language_note = CTkLabel(self, text="", font=theme.font(11), text_color=theme.MUTED, anchor="w",
+        self.segmented(tab, "set.language", self.language_labels, self.settings.get("language"),
+                       self.on_language)
+        self.language_note = CTkLabel(tab, text="", font=theme.font(11), text_color=theme.MUTED, anchor="w",
                                       height=14)
-        self.add(self.language_note, pady=(2, 0))
+        self.add(tab, self.language_note, pady=(2, 0))
         self.concurrent_labels = {"1": 1, "2": 2, "3": 3}
-        self.segmented("set.concurrent", self.concurrent_labels, self.settings.max_concurrent,
+        self.segmented(tab, "set.concurrent", self.concurrent_labels, self.settings.max_concurrent,
                        self.on_concurrent)
 
         # --- options ---
-        self.spacer(8)
-        self.switch("set.thumbnail", "embed_thumbnail")
-        self.switch("set.metadata", "embed_metadata")
-        self.switch("set.auto_update", "auto_update")
+        self.add(tab, CTkFrame(tab, fg_color="transparent", height=8))
+        self.switch(tab, "set.thumbnail", "embed_thumbnail")
+        self.switch(tab, "set.metadata", "embed_metadata")
+        self.switch(tab, "set.auto_update", "auto_update")
 
+    def build_connection(self, tab):
+        """Tor par défaut ; l'utilisateur peut choisir son propre proxy (VPN, serveur...)."""
+        self.anon_labels = {t("set.anon.tor"): TOR, t("set.anon.proxy"): PROXY}
+        self.segmented(tab, "set.anon", self.anon_labels, self.gui.controller.network.mode, self.on_anon_mode,
+                       first=True)
+
+        self.tor_hint = CTkLabel(tab, text=t("set.anon.tor_hint"), font=theme.font(12), text_color=theme.MUTED,
+                                 anchor="w", justify="left", wraplength=WIDTH - 60)
+        self.add(tab, self.tor_hint, pady=(10, 0))
+
+        box = self.proxy_box = CTkFrame(tab, fg_color="transparent")
+        self.add(tab, box, pady=(10, 0))
+        box.grid_columnconfigure(0, weight=1)
+        self.proxy_entry = CTkEntry(box, placeholder_text=t("set.proxy.placeholder"), height=34, corner_radius=10,
+                                    border_width=1.5, border_color=theme.CARD_BORDER, fg_color=theme.CARD,
+                                    text_color=theme.TEXT, font=theme.font(12))
+        self.proxy_entry.grid(row=0, column=0, sticky="ew")
+        if self.settings.get("custom_proxy"):
+            self.proxy_entry.insert(0, self.settings.get("custom_proxy"))
+        self.proxy_entry.bind("<Return>", lambda event: self.test_proxy())
+        self.proxy_entry.bind("<FocusOut>", lambda event: self.save_proxy())
+        self.test_button = CTkButton(box, text=t("set.proxy.test"), width=90, height=34, corner_radius=17,
+                                     font=theme.font(12), command=self.test_proxy)
+        self.test_button.grid(row=0, column=1, padx=(8, 0))
+        CTkLabel(box, text=t("set.proxy.hint"), font=theme.font(12), text_color=theme.MUTED, anchor="w",
+                 justify="left", wraplength=WIDTH - 60).grid(row=1, column=0, columnspan=2, sticky="ew",
+                                                             pady=(8, 0))
+        self.proxy_result = CTkLabel(box, text="", font=theme.font(12), text_color=theme.MUTED, anchor="w",
+                                     justify="left", wraplength=WIDTH - 60)
+        self.proxy_result.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.show_anon_mode(self.gui.controller.network.mode)
+
+    def build_about(self, tab):
         # --- composants externes ---
-        self.section("set.components")
+        self.section(tab, "set.components", first=True)
         components = (("ffmpeg", paths.find_ffmpeg()),
                       ("JavaScript (Deno / Node)", ", ".join(paths.find_js_runtimes()) or None),
                       ("Tor", paths.find_tor()))
         for name, found in components:
-            line = CTkFrame(self, fg_color="transparent")
-            self.add(line, pady=1)
+            line = CTkFrame(tab, fg_color="transparent")
+            self.add(tab, line, pady=1)
             line.grid_columnconfigure(1, weight=1)
             CTkLabel(line, text=name, font=theme.font(12), text_color=theme.TEXT, anchor="w",
                      width=170).grid(row=0, column=0, sticky="w")
@@ -73,52 +134,42 @@ class SettingsDialog(CTkToplevel):
                      text_color=theme.SUCCESS if found else theme.WARNING).grid(row=0, column=1, sticky="w")
 
         # --- mises à jour ---
-        self.section("set.updates")
-        updates = CTkFrame(self, fg_color="transparent")
-        self.add(updates)
+        self.section(tab, "set.updates")
+        updates = CTkFrame(tab, fg_color="transparent")
+        self.add(tab, updates)
         updates.grid_columnconfigure(0, weight=1)
-        CTkLabel(updates, text=gui.controller.versions_text(), font=theme.font(12), text_color=theme.MUTED,
+        CTkLabel(updates, text=self.gui.controller.versions_text(), font=theme.font(12), text_color=theme.MUTED,
                  anchor="w").grid(row=0, column=0, sticky="w")
         self.check_button = CTkButton(updates, text=t("set.check_now"), width=150, height=28, corner_radius=14,
                                       font=theme.font(12), command=self.check_updates)
         self.check_button.grid(row=0, column=1)
-        self.update_result = CTkLabel(self, text="", font=theme.font(12), text_color=theme.MUTED, anchor="w",
-                                      wraplength=WIDTH - 48, justify="left", height=18)
-        self.add(self.update_result, pady=(4, 0))
-
-        CTkButton(self, text=t("btn.close"), width=110, height=34, corner_radius=17,
-                  command=self.destroy).grid(row=self.row, column=0, pady=(14, 18))
-
-        self.update_idletasks()
-        self.center()
-        self.after(100, self.lift)
+        self.update_result = CTkLabel(tab, text="", font=theme.font(12), text_color=theme.MUTED, anchor="w",
+                                      wraplength=WIDTH - 60, justify="left", height=18)
+        self.add(tab, self.update_result, pady=(4, 0))
 
     # ---------------------------------------------------------------- mise en page
-    def add(self, widget, pady=0):
-        widget.grid(row=self.row, column=0, sticky="ew", padx=24, pady=pady)
-        self.row += 1
+    def add(self, tab, widget, pady=0):
+        widget.grid(row=self.rows[tab], column=0, sticky="ew", padx=12, pady=pady)
+        self.rows[tab] += 1
 
-    def spacer(self, height):
-        self.add(CTkFrame(self, fg_color="transparent", height=height))
+    def section(self, tab, text_key, first=False):
+        self.add(tab, CTkLabel(tab, text=t(text_key), font=theme.font(13, bold=True), text_color=theme.TEXT,
+                               anchor="w"), pady=(4 if first else 16, 4))
 
-    def section(self, text_key):
-        self.add(CTkLabel(self, text=t(text_key), font=theme.font(13, bold=True), text_color=theme.TEXT,
-                          anchor="w"), pady=(16, 4))
-
-    def segmented(self, text_key, labels, current, command):
-        self.section(text_key)
-        control = CTkSegmentedButton(self, values=list(labels), font=theme.font(12),
+    def segmented(self, tab, text_key, labels, current, command, first=False):
+        self.section(tab, text_key, first=first)
+        control = CTkSegmentedButton(tab, values=list(labels), font=theme.font(12),
                                      command=lambda label: command(labels[label]))
         control.set(next((label for label, value in labels.items() if value == current), list(labels)[0]))
-        self.add(control)
+        self.add(tab, control)
         return control
 
-    def switch(self, text_key, setting):
-        control = CTkSwitch(self, text=t(text_key), font=theme.font(13), text_color=theme.TEXT)
+    def switch(self, tab, text_key, setting):
+        control = CTkSwitch(tab, text=t(text_key), font=theme.font(13), text_color=theme.TEXT)
         control.configure(command=lambda: self.settings.set(setting, bool(control.get())))
         if self.settings.get(setting):
             control.select()
-        self.add(control, pady=4)
+        self.add(tab, control, pady=4)
 
     def center(self):
         root = self.gui.root
@@ -126,7 +177,7 @@ class SettingsDialog(CTkToplevel):
         y = root.winfo_rooty() + max(0, (root.winfo_height() - self.winfo_height()) // 3)
         self.geometry(f"+{x}+{y}")
 
-    # --------------------------------------------------------------------- actions
+    # ----------------------------------------------------------- onglet Général
     def update_folder(self):
         self.folder_label.configure(
             text=theme.fit_text(self.settings.download_dir, theme.font(12), WIDTH - 170))
@@ -160,6 +211,50 @@ class SettingsDialog(CTkToplevel):
         self.settings.set("max_concurrent", value)
         self.gui.controller.queue.reschedule()
 
+    # --------------------------------------------------------- onglet Connexion
+    def show_anon_mode(self, mode):
+        if mode == PROXY:
+            self.tor_hint.grid_remove()
+            self.proxy_box.grid()
+        else:
+            self.proxy_box.grid_remove()
+            self.tor_hint.grid()
+
+    def on_anon_mode(self, mode):
+        if mode == self.settings.get("anon_mode"):
+            return
+        self.save_proxy(notify=False)
+        self.settings.set("anon_mode", mode)
+        self.show_anon_mode(mode)
+        self.gui.controller.anon_settings_changed()
+
+    def save_proxy(self, notify=True):
+        """Enregistre l'adresse saisie ; si ce proxy était connecté, la connexion est coupée."""
+        if not self.winfo_exists():
+            return
+        text = self.proxy_entry.get().strip()
+        if text == self.settings.get("custom_proxy"):
+            return
+        self.settings.set("custom_proxy", text)
+        if notify and self.settings.get("anon_mode") == PROXY and self.gui.controller.network.active == PROXY:
+            self.gui.controller.anon_settings_changed()
+
+    def test_proxy(self):
+        self.save_proxy()
+        self.test_button.configure(state="disabled")
+        self.proxy_result.configure(text=t("set.proxy.testing"), text_color=theme.MUTED)
+        self.gui.controller.test_proxy(self.proxy_entry.get(), self.show_proxy_result)
+
+    def show_proxy_result(self, message, ok):
+        if self.winfo_exists():
+            self.test_button.configure(state="normal")
+            self.proxy_result.configure(text=message, text_color=theme.SUCCESS if ok else theme.ERROR)
+
+    def close(self):
+        self.save_proxy()  # adresse tapée sans avoir quitté le champ
+        self.destroy()
+
+    # ---------------------------------------------------------- onglet À propos
     def check_updates(self):
         self.check_button.configure(state="disabled")
         self.update_result.configure(text=t("upd.checking"), text_color=theme.MUTED)
