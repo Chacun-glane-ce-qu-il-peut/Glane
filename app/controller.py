@@ -1,4 +1,4 @@
-# Fait le lien entre le GUI et le reste (Downloader, file d'attente, Tor, mises à jour)
+# Fait le lien entre le GUI et le reste (Downloader, file d'attente, connexion anonyme, mises à jour)
 import logging
 import queue
 import threading
@@ -8,26 +8,29 @@ from app import paths, updater
 from app.downloader import DownloadFailed
 from app.i18n import t
 from app.net import NetError
+from app.network import TOR, Network, NetworkError, describe_proxy, normalize_proxy
 from app.queue_manager import DownloadItem
-from app.tor_proxy import TorError
 
 log = logging.getLogger(__name__)
 
 THUMBNAIL_CACHE_SIZE = 400
-TOR_ATTEMPTS = 12  # circuits Tor différents essayés avant d'abandonner (pas infini : le lien peut être réellement mort)
+
+
+class SearchCancelled(Exception):
+    """L'utilisateur a cliqué sur Annuler (ou lancé une autre recherche)."""
 
 
 class Controller:
-    def __init__(self, gui, downloader, formatter, tor_proxy, download_queue, settings, app_updater):
+    def __init__(self, gui, downloader, formatter, network, download_queue, settings, app_updater):
         self.gui = gui
         self.downloader = downloader
         self.formatter = formatter
-        self.tor_proxy = tor_proxy
+        self.network = network
         self.queue = download_queue
         self.settings = settings
         self.updater = app_updater
 
-        self.tor_wanted = False   # l'utilisateur a activé Tor et la connexion a réussi
+        self._active_search = None  # token de la recherche en cours (None : aucune)
         self._thumbnails = {}     # (url, taille) -> image PIL
         self._thumbnail_jobs = queue.Queue()
         threading.Thread(target=self._thumbnail_worker, daemon=True, name="thumbnails").start()
@@ -37,49 +40,52 @@ class Controller:
 
     # ------------------------------------------------------------------ proxy
     def proxy_for(self, item):
-        """
-        Proxy à utiliser pour un élément de la file. Un téléchargement demandé via
-        Tor ne repasse jamais en connexion directe : si Tor est arrêté, il échoue.
-        """
-        if not item.use_tor:
-            return None
-        if not self.tor_proxy.running:
-            raise DownloadFailed(t("err.tor_off"))
-        # 1re tentative : le circuit par lequel la recherche vient de réussir (sortie
-        # acceptée par le site). Ensuite : un nouveau circuit à chaque tentative.
-        proxy, item.search_proxy = getattr(item, "search_proxy", None), None
-        if proxy and proxy.endswith(f":{self.tor_proxy.port}"):
-            return proxy
-        return self.tor_proxy.new_circuit_url()
+        """Proxy à utiliser pour un élément de la file (voir Network.proxy_for)."""
+        return self.network.proxy_for(item)
 
     # -------------------------------------------------------------- recherche
     def event_on_click_search(self, url, playlist, token):
+        self._active_search = token
         self._thread(self._search, url, playlist, token)
+
+    def cancel_search(self):
+        """
+        Annule la recherche en cours. yt-dlp ne sait pas interrompre une requête déjà
+        partie : le thread finit tout seul en arrière-plan, mais son résultat est ignoré
+        et il n'essaie plus d'autre circuit Tor.
+        """
+        self._active_search = None
+
+    def _check_cancel(self, token):
+        if self._active_search != token:
+            raise SearchCancelled()
 
     def _get_infos(self, url, playlist, token):
         """
         Infos de la vidéo. Via Tor, beaucoup de sites refusent certaines adresses de
         sortie ("Video unavailable", "Sign in to confirm...") : on réessaie alors par
-        d'autres circuits avant d'abandonner.
+        d'autres circuits avant d'abandonner. Renvoie (infos, via, proxy).
         """
-        if not self.tor_proxy.running:
-            return self.downloader.get_infos(url, None, playlist), None
-        for attempt in range(1, TOR_ATTEMPTS + 1):
-            proxy = self.tor_proxy.new_circuit_url()
-            if not proxy:
-                raise DownloadFailed(t("err.tor_off"))
+        via, routes = self.network.search_routes()
+        for attempt, route in enumerate(routes, 1):
+            self._check_cancel(token)
+            proxy = route()
+            if via is not None and not proxy:
+                raise DownloadFailed(t("err.tor_off" if via == TOR else "err.proxy_off"))
             try:
-                return self.downloader.get_infos(url, proxy, playlist), proxy
+                return self.downloader.get_infos(url, proxy, playlist), via, proxy
             except DownloadFailed as e:
-                if attempt == TOR_ATTEMPTS:
-                    raise DownloadFailed(t("err.tor_blocked", v=e, n=TOR_ATTEMPTS)) from e
-                self.gui.call(self.gui.set_search_text, t("search.tor_retry", i=attempt + 1, n=TOR_ATTEMPTS), token)
+                self._check_cancel(token)
+                if attempt == len(routes):
+                    if via == TOR:
+                        raise DownloadFailed(t("err.tor_blocked", v=e, n=len(routes))) from e
+                    raise
+                self.gui.call(self.gui.set_search_text, t("search.tor_retry", i=attempt + 1, n=len(routes)), token)
 
     def _search(self, url, playlist, token):
-        proxy = None
         try:
             # Call the downloader to get video info
-            infos, proxy = self._get_infos(url, playlist, token)
+            infos, via, proxy = self._get_infos(url, playlist, token)
             filtered_infos = self.formatter.filter_infos(infos)  # Filter the info to keep only the needed ones
             if filtered_infos["type"] == "playlist" and not filtered_infos["entries"]:
                 raise DownloadFailed(t("search.empty_playlist"))
@@ -91,6 +97,8 @@ class Controller:
                 has_ffmpeg=self.downloader.has_ffmpeg())
             if not tree.children:
                 raise DownloadFailed(t("search.no_formats"))
+        except SearchCancelled:
+            return
         except DownloadFailed as e:
             self.gui.call(self.gui.search_done, token, None, None, str(e) or t("search.failed"))
             return
@@ -98,11 +106,13 @@ class Controller:
             log.exception("Erreur inattendue pendant la recherche")
             self.gui.call(self.gui.search_done, token, None, None, t("err.unknown", v=e))
             return
-        filtered_infos["use_tor"] = bool(proxy)
+        if self._active_search == token:
+            self._active_search = None
+        filtered_infos["via"] = via
         filtered_infos["proxy"] = proxy
         self.gui.call(self.gui.search_done, token, filtered_infos, tree)
-        if proxy:
-            self._thread(self._show_exit_ip, proxy)
+        if via == TOR:
+            self._thread(self._show_exit_ip, proxy)  # chaque recherche Tor a sa propre sortie
 
         # la miniature arrive après : elle ne retarde pas l'affichage des infos
         if filtered_infos["thumbnail"]:
@@ -115,17 +125,18 @@ class Controller:
     def event_on_download(self, infos, spec):
         """Ajoute la vidéo (ou toutes les vidéos de la playlist) à la file. Renvoie le nombre d'éléments."""
         dest_dir = self.settings.download_dir
-        use_tor = bool(infos.get("use_tor")) or self.tor_proxy.running
+        # la connexion de la recherche, ou celle activée depuis : jamais moins protégé
+        via = infos.get("via") or self.network.active
         if infos["type"] == "playlist":
             items = [DownloadItem(entry["url"], entry["title"] or entry["url"], dict(spec), dest_dir,
-                                  use_tor=use_tor, thumbnail=entry["thumbnail"], duration=entry["duration"],
+                                  via=via, thumbnail=entry["thumbnail"], duration=entry["duration"],
                                   keep_title=True)
                      for entry in infos["entries"]]
         else:
-            items = [DownloadItem(infos["url"], infos["title"], dict(spec), dest_dir, use_tor=use_tor,
+            items = [DownloadItem(infos["url"], infos["title"], dict(spec), dest_dir, via=via,
                                   thumbnail=infos["thumbnail"], duration=infos["duration"])]
         for item in items:
-            item.search_proxy = infos.get("proxy")
+            item.search_proxy = infos.get("proxy") if via == TOR else None
         self.queue.add(items)
         return len(items)
 
@@ -153,55 +164,82 @@ class Controller:
         self._thumbnails[key] = image
         return image
 
-    def request_thumbnail(self, url, use_tor, size, callback):
+    def request_thumbnail(self, url, via, size, callback):
         """Charge une miniature en arrière-plan puis appelle callback(image) dans le thread du GUI."""
-        self._thumbnail_jobs.put((url, use_tor, size, callback))
+        self._thumbnail_jobs.put((url, via, size, callback))
 
     def _thumbnail_worker(self):
         while True:
-            url, use_tor, size, callback = self._thumbnail_jobs.get()
-            proxy = self.tor_proxy.proxy_url
-            if use_tor and not proxy:
-                continue  # pas de requête hors Tor pour un élément demandé via Tor
-            image = self._load_thumbnail(url, proxy if use_tor else None, size)
+            url, via, size, callback = self._thumbnail_jobs.get()
+            proxy = self.network.proxy_for_thumbnail(via)
+            if proxy is False:
+                continue  # pas de requête en direct pour un élément demandé via Tor / le proxy
+            image = self._load_thumbnail(url, proxy, size)
             if image is not None:
                 self.gui.call(callback, image)
 
-    # -------------------------------------------------------------------- Tor
-    def event_on_tor_switch(self, tor_on):
-        self._thread(self._switch_tor, tor_on)
+    # ------------------------------------------------------ connexion anonyme
+    def event_on_anon_switch(self, on):
+        self._thread(self._switch_anon, on)
 
-    def _switch_tor(self, tor_on):
-        status = lambda message, state: self.gui.call(self.gui.set_tor_status, message, state)
-        if not tor_on:
-            self.tor_wanted = False
-            self.tor_proxy.stop()
-            status(t("tor.off"), "off")
+    def _switch_anon(self, on):
+        status = lambda message, state: self.gui.call(self.gui.set_anon_status, message, state)
+        mode = self.network.mode
+        if not on:
+            self.network.disconnect()
+            status(t(f"{mode}.off"), "off")
             return
-        status(t("tor.starting"), "busy")
+
+        def progress(percent):
+            if mode == TOR:
+                status(t("tor.bootstrap", v=percent) if percent is not None else t("tor.checking"), "busy")
+
+        status(t("tor.starting" if mode == TOR else "proxy.connecting"), "busy")
         try:
-            self.tor_proxy.start(on_progress=lambda percent: status(t("tor.bootstrap", v=percent), "busy"))
-        except TorError as e:
+            ip = self.network.connect(on_progress=progress)
+        except NetworkError as e:
             status(str(e), "error")
             return
-        # test la connexion tor et affiche l'IP de sortie
-        status(t("tor.checking"), "busy")
-        tor_ip = self.tor_proxy.test_tor_connexion()
-        self.tor_wanted = True
-        status(t("tor.on", v=tor_ip) if tor_ip else t("tor.on_unverified"), "on")
+        if self.network.mode != mode:
+            # le mode a été changé dans les réglages pendant la connexion
+            self.network.disconnect()
+            status(t("set.anon.changed"), "off")
+            return
+        if mode == TOR:
+            status(t("tor.on", v=ip) if ip else t("tor.on_unverified"), "on")
+        else:
+            status(t("proxy.on", v=ip, p=describe_proxy(self.network.proxy_url)), "on")
+
+    def anon_settings_changed(self):
+        """Mode ou adresse du proxy modifiés dans les réglages : on coupe la connexion en cours."""
+        was_connected = self.network.active is not None
+        if was_connected:
+            self._thread(self.network.disconnect)
+        message = t("set.anon.changed") if was_connected else t(f"{self.network.mode}.off")
+        self.gui.set_anon_status(message, "off")
+        self.gui.refresh_anon_mode()
+
+    def test_proxy(self, text, report):
+        """Teste une adresse de proxy (réglages) ; report(message, ok) dans le thread du GUI."""
+        def work():
+            try:
+                ip = Network.check_proxy(normalize_proxy(text))
+                self.gui.call(report, t("set.proxy.ok", v=ip), True)
+            except NetworkError as e:
+                self.gui.call(report, str(e), False)
+        self._thread(work)
 
     def _show_exit_ip(self, proxy):
         """Affiche l'IP de sortie du circuit qui vient de servir (elle change à chaque recherche)."""
-        tor_ip = self.tor_proxy.test_tor_connexion(proxy)
-        if tor_ip and self.tor_wanted and self.tor_proxy.running:
-            self.gui.call(self.gui.set_tor_exit_ip, t("tor.on", v=tor_ip))
+        tor_ip = self.network.tor.test_tor_connexion(proxy)
+        if tor_ip and self.network.active == TOR and self.network.connected:
+            self.gui.call(self.gui.set_anon_exit_ip, t("tor.on", v=tor_ip))
 
-    def watch_tor(self):
+    def watch_network(self):
         """Appelé régulièrement par le GUI : détecte un Tor qui s'est arrêté tout seul."""
-        if self.tor_wanted and not self.tor_proxy.running:
-            self.tor_wanted = False
-            self.tor_proxy.stop()
-            self.gui.set_tor_status(t("tor.stopped"), "error")
+        if self.network.lost():
+            self.network.disconnect()
+            self.gui.set_anon_status(t("tor.stopped"), "error")
 
     # ---------------------------------------------------------- mises à jour
     def versions_text(self):
@@ -216,7 +254,7 @@ class Controller:
         self._thread(self._check_updates, manual, report)
 
     def _check_updates(self, manual, report):
-        proxy = self.tor_proxy.proxy_url
+        proxy = self.network.current()
         messages, ok = [], True
         try:
             app_update = self.updater.check_app(proxy)
@@ -245,6 +283,8 @@ class Controller:
     # -------------------------------------------------------------- fermeture
     def start(self):
         """Après la création de la fenêtre : vérification des mises à jour au démarrage."""
+        self.gui.refresh_anon_mode()
+        self.gui.set_anon_status(t(f"{self.network.mode}.off"), "off")
         if self.settings.get("auto_update"):
             self.check_updates()
 
@@ -252,4 +292,4 @@ class Controller:
         # met en pause les téléchargements en cours et enregistre la file
         self.queue.shutdown(timeout=4.0)
         # stop le tor lancé par l'appli
-        self.tor_proxy.stop()
+        self.network.disconnect()

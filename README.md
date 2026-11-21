@@ -12,6 +12,7 @@ par le réseau Tor.
 
 - **Recherche** : colle un lien (vidéo ou playlist), l'appli affiche le titre, l'auteur, la durée,
   la miniature et la taille estimée. Les erreurs s'affichent directement dans l'interface.
+  Pendant la recherche, le bouton devient « Annuler » (ou touche Échap).
 - **Choix du format en 3 listes** (type → format → qualité) :
 
   | Type  | Format             | Ce que ça fait                                                              |
@@ -35,9 +36,16 @@ par le réseau Tor.
 - **Playlists** : coche « Playlist entière », choisis un format, toutes les vidéos sont ajoutées à la file.
 - **Miniature et métadonnées** intégrées au fichier (pochette, titre, auteur, chapitres).
 - **Dossier de destination** modifiable ; un fichier existant n'est jamais écrasé (`Titre (2).mp4`).
-- **Connexion via Tor** : l'interrupteur démarre Tor en tâche de fond, affiche la progression de la
-  connexion puis l'adresse IP de sortie. Tout passe alors par Tor (recherche, miniatures,
-  téléchargements, DNS). Un téléchargement demandé via Tor ne repasse jamais en connexion directe.
+- **Connexion anonyme** : par défaut, l'interrupteur démarre Tor en tâche de fond, affiche la
+  progression de la connexion puis l'adresse IP de sortie. Tout passe alors par Tor (recherche,
+  miniatures, téléchargements, DNS). Comme YouTube refuse certaines sorties Tor, chaque essai passe
+  par un nouveau circuit, jusqu'à 12 avant d'abandonner.
+  Dans les réglages (onglet Connexion), on peut choisir **Mon proxy / VPN** à la place : il suffit
+  de coller l'adresse SOCKS5 ou HTTP fournie par son service VPN ou son serveur
+  (`serveur:1080`, `socks5://utilisateur:motdepasse@serveur:1080`…) et de la tester. L'interrupteur
+  s'appelle alors « Proxy ». Dans les deux cas, un téléchargement demandé via Tor ou le proxy ne
+  repasse jamais en connexion directe. L'adresse du proxy (mot de passe compris) est enregistrée en
+  clair dans les réglages de l'utilisateur.
 - **Mises à jour** : au démarrage, l'appli vérifie s'il existe une nouvelle release sur GitHub
   (dépôt indiqué dans `config/settings.json`) et propose de la télécharger. Elle met aussi à jour
   **yt-dlp** tout seul (téléchargé depuis PyPI, empreinte vérifiée), ce qui évite de reconstruire
@@ -130,7 +138,8 @@ downloading videos and music, with the ability to anonymize connections through 
 ### Features
 
 - **Search**: paste a link (video or playlist) to see the title, uploader, duration, thumbnail and
-  estimated size. Errors are shown in the interface.
+  estimated size. Errors are shown in the interface. While searching, the button becomes
+  "Cancel" (or press Escape).
 - **Format choice in 3 lists** (type → format → quality): MP4 (H.264 + AAC, plays everywhere,
   re-encoded with ffmpeg only when needed), MKV (best streams, no re-encoding), WebM, MP3
   (320 / 256 / 192 / 128 kbps), M4A, Opus, FLAC, WAV or the original audio track.
@@ -140,9 +149,12 @@ downloading videos and music, with the ability to anonymize connections through 
   where the download stopped; the queue is saved, so it also survives closing the app.
 - **Playlists**, embedded **thumbnail and metadata**, configurable **download folder**; existing
   files are never overwritten.
-- **Tor**: the switch starts Tor in the background and shows the exit IP. Everything then goes
-  through Tor (search, thumbnails, downloads, DNS), and a download requested through Tor never
-  falls back to a direct connection.
+- **Anonymous connection**: by default the switch starts Tor in the background and shows the exit
+  IP. Everything then goes through Tor (search, thumbnails, downloads, DNS); each attempt uses a new
+  circuit, up to 12, since YouTube refuses some Tor exits. In the settings (Connection tab), users
+  can pick **My proxy / VPN** instead and paste the SOCKS5 or HTTP address given by their VPN
+  service or server. A download requested through Tor or the proxy never falls back to a direct
+  connection.
 - **Updates**: the app checks GitHub releases at startup and keeps **yt-dlp** itself up to date
   (downloaded from PyPI, checksum verified) without rebuilding the executable.
 - Light / dark theme, French or English interface.

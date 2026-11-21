@@ -180,15 +180,17 @@ class GUI:
         bar.grid(row=2, column=0, sticky="ew", padx=PAD, pady=(18, 0))
         bar.grid_columnconfigure(1, weight=1)
 
-        self.tor_switch = CTkSwitch(bar, text=t("tor.label"), command=self.on_tor_switch, width=70,
+        # interrupteur de la connexion anonyme : Tor ou le proxy de l'utilisateur (voir les réglages)
+        self.anon_switch = CTkSwitch(bar, text=t("tor.label"), command=self.on_anon_switch, width=70,
                                     font=theme.font(13), text_color=theme.TEXT)
-        self.tor_switch.grid(row=0, column=0, padx=(0, 12))
+        self.anon_switch.grid(row=0, column=0, padx=(0, 12))
 
         self.url_entry = CTkEntry(bar, placeholder_text=t("url.placeholder"), height=48, corner_radius=24,
                                   border_width=1.5, border_color=theme.CARD_BORDER, fg_color=theme.CARD,
                                   text_color=theme.TEXT, font=theme.font(14))
         self.url_entry.grid(row=0, column=1, sticky="ew")
-        self.url_entry.bind("<Return>", lambda event: self.on_click_search())
+        self.url_entry.bind("<Return>", lambda event: self.start_search())
+        self.root.bind("<Escape>", lambda event: self.cancel_search())
 
         # search button : init research of the URL video & if url is not a video return an error message
         # else return the metadata & DL options
@@ -200,9 +202,9 @@ class GUI:
         under = CTkFrame(self.main, fg_color="transparent")
         under.grid(row=3, column=0, sticky="ew", padx=PAD, pady=(8, 0))
         under.grid_columnconfigure(0, weight=1)
-        self.tor_info = CTkLabel(under, text=t("tor.off"), font=theme.font(12), text_color=theme.MUTED,
+        self.anon_info = CTkLabel(under, text=t("tor.off"), font=theme.font(12), text_color=theme.MUTED,
                                  anchor="w", height=20)
-        self.tor_info.grid(row=0, column=0, sticky="w", padx=(2, 0))
+        self.anon_info.grid(row=0, column=0, sticky="w", padx=(2, 0))
         self.playlist_check = CTkCheckBox(under, text=t("chk.playlist"), font=theme.font(12),
                                           text_color=theme.MUTED, checkbox_width=18, checkbox_height=18,
                                           border_width=2, corner_radius=5, height=20, width=20)
@@ -337,7 +339,7 @@ class GUI:
                 self.refresh_queue_summary()
                 if self.queue_visible:
                     self.queue_panel.refresh()
-                self.controller.watch_tor()
+                self.controller.watch_network()
         except Exception:
             log.exception("Erreur pendant le rafraîchissement")
         self.root.after(250, self.tick)
@@ -397,6 +399,22 @@ class GUI:
     # Recherche
     # ------------------------------------------------------------------
     def on_click_search(self):
+        """Le même bouton lance la recherche, ou l'annule si elle est en cours."""
+        if self.searching:
+            self.cancel_search()
+        else:
+            self.start_search()
+
+    def cancel_search(self):
+        if not self.searching:
+            return
+        self.search_token += 1  # le résultat de la recherche annulée sera ignoré
+        self.searching = False
+        self.controller.cancel_search()
+        self.update_search_button()
+        self.show_page("empty")
+
+    def start_search(self):
         if self.searching or self.tor_busy:
             return
         url = self.url_entry.get().strip()
@@ -406,7 +424,7 @@ class GUI:
         self.searching = True
         self.search_token += 1
         self.video_info = None
-        self.search_button.configure(state="disabled")  # block multiple requests and threads
+        self.update_search_button()  # le bouton devient "Annuler"
         self.set_options_enabled(False)
         self.text_search.configure(text=t("search.running"))
         self.show_page("search")  # launch the waiting animation
@@ -434,8 +452,14 @@ class GUI:
         self.show_page("result")
 
     def update_search_button(self):
-        busy = self.searching or self.tor_busy
-        self.search_button.configure(state="disabled" if busy else "normal")
+        if self.searching:
+            self.search_button.configure(state="normal", text=t("btn.cancel"), fg_color=theme.CANCEL,
+                                         hover_color=theme.CANCEL_HOVER,
+                                         image=icons.icon("close", 18, "#ffffff", "#ffffff"))
+        else:
+            self.search_button.configure(state="disabled" if self.tor_busy else "normal", text=t("btn.search"),
+                                         fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
+                                         image=icons.icon("search", 18, "#ffffff", "#ffffff"))
 
     # ------------------------------------------------------------------
     # Options de téléchargement : 3 listes liées (type -> format -> qualité)
@@ -663,33 +687,37 @@ class GUI:
             self.controller.open_url(self.app_update["url"])
 
     # ------------------------------------------------------------------
-    # Tor
+    # Connexion anonyme (Tor ou proxy de l'utilisateur)
     # ------------------------------------------------------------------
-    def on_tor_switch(self):
+    def refresh_anon_mode(self):
+        """Libellé de l'interrupteur selon le mode choisi dans les réglages."""
+        self.anon_switch.configure(text=t(f"{self.controller.network.mode}.label"))
+
+    def on_anon_switch(self):
         self.tor_busy = True
-        self.tor_switch.configure(state="disabled")
+        self.anon_switch.configure(state="disabled")
         self.update_search_button()
-        self.controller.event_on_tor_switch(bool(self.tor_switch.get()))
+        self.controller.event_on_anon_switch(bool(self.anon_switch.get()))
 
-    def set_tor_exit_ip(self, message):
+    def set_anon_exit_ip(self, message):
         """Met à jour l'IP de sortie affichée, sans toucher à l'interrupteur."""
-        if self.tor_switch.get() and not self.tor_busy:
-            self.tor_info.configure(text=theme.fit_text(message, theme.font(12), MAIN_WIDTH - 2 * PAD - 150),
-                                    text_color=theme.SUCCESS)
+        if self.anon_switch.get() and not self.tor_busy:
+            self.anon_info.configure(text=theme.fit_text(message, theme.font(12), MAIN_WIDTH - 2 * PAD - 150),
+                                     text_color=theme.SUCCESS)
 
-    def set_tor_status(self, message, state):
+    def set_anon_status(self, message, state):
         """state : 'busy' (connexion en cours), 'on', 'off' ou 'error'."""
         colors = {"busy": theme.MUTED, "on": theme.SUCCESS, "off": theme.MUTED, "error": theme.ERROR}
-        self.tor_info.configure(text=theme.fit_text(message, theme.font(12), MAIN_WIDTH - 2 * PAD - 150),
-                                text_color=colors[state])
+        self.anon_info.configure(text=theme.fit_text(message, theme.font(12), MAIN_WIDTH - 2 * PAD - 150),
+                                 text_color=colors[state])
         if state == "busy":
             return
         self.tor_busy = False
-        self.tor_switch.configure(state="normal")
+        self.anon_switch.configure(state="normal")
         if state == "on":
-            self.tor_switch.select()
+            self.anon_switch.select()
         else:
-            self.tor_switch.deselect()
+            self.anon_switch.deselect()
         self.update_search_button()
 
     # ------------------------------------------------------------------

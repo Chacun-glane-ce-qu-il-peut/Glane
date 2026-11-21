@@ -23,6 +23,8 @@ DEFAULTS = {
     "embed_thumbnail": True,   # miniature en pochette
     "embed_metadata": True,    # titre, auteur, chapitres...
     "auto_update": True,       # vérifie les mises à jour au démarrage
+    "anon_mode": "tor",        # connexion anonyme : tor (intégré) | proxy (celui de l'utilisateur)
+    "custom_proxy": "",        # adresse du proxy de l'utilisateur (ex : socks5://serveur:1080)
     "show_queue": False,       # panneau des téléchargements ouvert
     "last_kind": "video",      # dernier choix dans les listes déroulantes
     "last_preset": {},         # {kind: preset}

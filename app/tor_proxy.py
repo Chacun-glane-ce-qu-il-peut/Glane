@@ -156,15 +156,8 @@ class TorProxy:
         if not proxy:
             return None
         try:
-            data = net.http_get_json("https://check.torproject.org/api/ip", proxy=proxy, timeout=20)
-            if data.get("IP"):
-                self.exit_ip = str(data["IP"])
-                return self.exit_ip
-        except net.NetError as e:
-            log.info("check.torproject.org injoignable : %s", e)
-        try:
-            self.exit_ip = net.http_get("https://api.ipify.org", proxy=proxy, timeout=20).decode().strip()
+            self.exit_ip = net.exit_ip(proxy)
             return self.exit_ip
-        except (net.NetError, UnicodeDecodeError) as e:
+        except net.NetError as e:
             log.info("Error retrieving IP address via Tor: %s", e)
             return None

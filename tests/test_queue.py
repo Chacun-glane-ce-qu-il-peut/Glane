@@ -179,7 +179,7 @@ def test_tor_download_is_retried_on_other_circuits(tmp_path):
     counter = iter(range(100))
     queue = DownloadQueue(BlockedTwice(), proxy_for=lambda item: f"socks5h://c{next(counter)}:x@127.0.0.1:9050",
                           store_path=str(tmp_path / "queue.json"))
-    item = DownloadItem("http://x/1", "video", dict(SPEC), str(tmp_path), use_tor=True)
+    item = DownloadItem("http://x/1", "video", dict(SPEC), str(tmp_path), via="tor")
     queue.add(item)
     assert wait_for(lambda: item.state == DONE)
     assert len(set(proxies)) == 3  # un circuit différent à chaque tentative
@@ -193,10 +193,23 @@ def test_tor_download_gives_up_after_all_circuits(tmp_path):
 
     queue = DownloadQueue(Blocked(), proxy_for=lambda item: "socks5h://a:x@127.0.0.1:9050",
                           store_path=str(tmp_path / "queue.json"), tor_attempts=3)
-    tor_item = DownloadItem("http://x/1", "video", dict(SPEC), str(tmp_path), use_tor=True)
+    tor_item = DownloadItem("http://x/1", "video", dict(SPEC), str(tmp_path), via="tor")
     direct_item = DownloadItem("http://x/2", "video", dict(SPEC), str(tmp_path))
     queue.add([tor_item, direct_item])
     assert wait_for(lambda: tor_item.state == ERROR and direct_item.state == ERROR)
     assert len(queue.downloader.started) == 3 + 1  # 3 essais via Tor, 1 seul en direct
     assert "Video unavailable" in tor_item.error and "3 circuits" in tor_item.error
     assert direct_item.error == "Video unavailable"
+
+
+def test_old_queue_file_with_use_tor_is_still_read(tmp_path):
+    import json
+
+    (tmp_path / "queue.json").write_text(json.dumps([
+        {"id": "a1", "url": "http://x/1", "title": "ancien", "spec": SPEC, "dest_dir": str(tmp_path),
+         "use_tor": True, "state": "paused"},
+        {"id": "a2", "url": "http://x/2", "title": "direct", "spec": SPEC, "dest_dir": str(tmp_path),
+         "use_tor": False, "state": "paused"},
+    ]))
+    queue = make_queue(tmp_path)
+    assert [item.via for item in queue.snapshot()] == ["tor", None]
