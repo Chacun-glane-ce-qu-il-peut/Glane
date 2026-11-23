@@ -30,6 +30,8 @@ class Controller:
         self.settings = settings
         self.updater = app_updater
 
+        self.ready_update = None    # nouvelle version téléchargée, installée à la fermeture
+        self._app_update_lock = threading.Lock()
         self._active_search = None  # token de la recherche en cours (None : aucune)
         self._thumbnails = {}     # (url, taille) -> image PIL
         self._thumbnail_jobs = queue.Queue()
@@ -258,7 +260,13 @@ class Controller:
         messages, ok = [], True
         try:
             app_update = self.updater.check_app(proxy)
-            if app_update:
+            if app_update and self.ready_update and self.ready_update["version"] == app_update["version"]:
+                messages.append(t("upd.app_ready", v=app_update["version"]))  # déjà téléchargée
+            elif app_update and self.updater.can_self_update(app_update):
+                # appli installée : on télécharge l'installeur sans attendre la suite
+                self._thread(self._prepare_app_update, app_update, proxy)
+                messages.append(t("upd.app_downloading", v=app_update["version"]))
+            elif app_update:
                 self.gui.call(self.gui.show_app_update, app_update)
                 messages.append(t("upd.app", v=app_update["version"]))
         except NetError as e:
@@ -280,16 +288,67 @@ class Controller:
         if report:
             self.gui.call(report, "\n".join(messages) or t("upd.none"), ok)
 
+    def _prepare_app_update(self, update, proxy):
+        """
+        Télécharge l'installeur de la nouvelle version en arrière-plan. Une fois prêt, la
+        barre d'état propose de redémarrer ; sinon il s'installera à la fermeture.
+        En cas d'échec, on revient au lien vers la page de la release.
+        """
+        version = update["version"]
+        if self.ready_update and self.ready_update["version"] == version:
+            return
+        if not self._app_update_lock.acquire(blocking=False):
+            return  # déjà en cours (vérification manuelle pendant celle du démarrage)
+        shown = [None]
+
+        def progress(received, total):
+            percent = int(received * 100 / total) if total else None
+            if percent != shown[0]:
+                shown[0] = percent
+                text = t("upd.app_downloading", v=version) + (f" {percent} %" if percent is not None else "")
+                self.gui.call(self.gui.show_notice, text, 0)
+
+        try:
+            self.gui.call(self.gui.show_notice, t("upd.app_downloading", v=version), 0)
+            path = self.updater.download_installer(update, proxy, on_progress=progress)
+        except (NetError, OSError) as e:
+            log.warning("Téléchargement de Glane %s impossible : %s", version, e)
+            self.gui.call(self.gui.clear_notice)
+            self.gui.call(self.gui.show_app_update, update)
+            return
+        finally:
+            self._app_update_lock.release()
+        self.ready_update = dict(update, installer_path=str(path))
+        self.gui.call(self.gui.clear_notice)
+        self.gui.call(self.gui.show_app_update, self.ready_update)
+
+    def _install_ready_update(self, relaunch):
+        """Lance l'installeur téléchargé (l'appli doit se fermer juste après)."""
+        update = self.ready_update
+        if not update:
+            return
+        try:
+            updater.launch_installer(update["installer_path"], update["version"], relaunch)
+        except OSError as e:
+            log.warning("Impossible de lancer l'installeur de Glane %s : %s", update["version"], e)
+
     # -------------------------------------------------------------- fermeture
     def start(self):
         """Après la création de la fenêtre : vérification des mises à jour au démarrage."""
+        updater.cleanup_updates(self.settings.version)
         self.gui.refresh_anon_mode()
         self.gui.set_anon_status(t(f"{self.network.mode}.off"), "off")
         if self.settings.get("auto_update"):
             self.check_updates()
 
-    def event_on_closing(self):
+    def event_on_closing(self, restart_for_update=False):
+        """
+        Fermeture de l'appli. Si une nouvelle version est prête, elle s'installe
+        maintenant ; `restart_for_update` : l'utilisateur a demandé à redémarrer, Glane
+        est relancé une fois la mise à jour installée.
+        """
         # met en pause les téléchargements en cours et enregistre la file
         self.queue.shutdown(timeout=4.0)
-        # stop le tor lancé par l'appli
+        # stop le tor lancé par l'appli (son tor.exe fait partie des fichiers remplacés)
         self.network.disconnect()
+        self._install_ready_update(relaunch=restart_for_update)

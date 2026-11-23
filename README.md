@@ -46,11 +46,31 @@ par le réseau Tor.
   s'appelle alors « Proxy ». Dans les deux cas, un téléchargement demandé via Tor ou le proxy ne
   repasse jamais en connexion directe. L'adresse du proxy (mot de passe compris) est enregistrée en
   clair dans les réglages de l'utilisateur.
-- **Mises à jour** : au démarrage, l'appli vérifie s'il existe une nouvelle release sur GitHub
-  (dépôt indiqué dans `config/settings.json`) et propose de la télécharger. Elle met aussi à jour
-  **yt-dlp** tout seul (téléchargé depuis PyPI, empreinte vérifiée), ce qui évite de reconstruire
-  l'exécutable à chaque fois qu'un site change.
+- **Mises à jour automatiques** : au démarrage, l'appli vérifie s'il existe une nouvelle release sur
+  GitHub (dépôt indiqué dans `config/settings.json`). Installée avec `Glane-setup.exe`, elle
+  télécharge la nouvelle version en arrière-plan (empreinte SHA-256 vérifiée), puis l'installe
+  quand on clique sur « redémarrer » dans la barre d'état, ou à la fermeture. ffmpeg, Deno et Tor
+  sont mis à jour en même temps, puisqu'ils sont livrés avec l'appli. La version portable (zip)
+  et les sources se contentent d'ouvrir la page de la release. L'appli met aussi à jour **yt-dlp**
+  tout seul (téléchargé depuis PyPI, empreinte vérifiée), ce qui évite de sortir une nouvelle
+  version à chaque fois qu'un site change.
 - Thème clair / sombre, interface en français ou en anglais.
+
+### Installation (Windows)
+
+1. Télécharger [`Glane-setup.exe`](https://github.com/Chacun-glane-ce-qu-il-peut/Glane/releases/latest/download/Glane-setup.exe)
+   (dernière version). Si le navigateur indique que le fichier « n'est pas couramment
+   téléchargé », choisir **Conserver**.
+2. Le lancer. L'exécutable n'est pas signé : Windows affiche « Windows a protégé votre
+   ordinateur ». Cliquer sur **Informations complémentaires** puis **Exécuter quand même**.
+3. Suivre l'assistant. Pas besoin de droits administrateur : Glane s'installe dans
+   `%LOCALAPPDATA%\Programs\Glane`, avec un raccourci dans le menu Démarrer. Il se désinstalle
+   depuis **Paramètres → Applications**.
+
+Ensuite, les nouvelles versions s'installent toutes seules. Si tu avais une ancienne version
+(zip décompressé, ou WebVidDL), tes réglages et ta file sont repris ; tu peux supprimer l'ancien
+dossier. Une version portable sans installation (`Glane-windows.zip`) est aussi publiée avec
+chaque release, mais elle ne se met pas à jour toute seule.
 
 ### Installation (depuis les sources)
 
@@ -65,41 +85,50 @@ python main.py
 ```
 
 Programmes externes (cherchés dans un dossier `bin/` à côté de l'appli, puis dans le `PATH`).
-Sous Windows, `python fetch_binaries.py` télécharge ffmpeg et Deno dans `bin/` :
+Sous Windows, `python fetch_binaries.py` télécharge ffmpeg, Deno et Tor dans `bin/` :
 
 | Programme        | Rôle                                                                                   |
 |------------------|----------------------------------------------------------------------------------------|
 | **ffmpeg** (+ ffprobe) | Fusion audio + vidéo, conversions, réencodage. Sans lui, seul le fichier « Original » est proposé. Builds conseillés : [yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds) |
 | **Deno** (ou Node) | Runtime JavaScript dont yt-dlp a besoin pour YouTube ([détails](https://github.com/yt-dlp/yt-dlp/wiki/EJS)) |
-| **Tor**          | Sous Windows, le `tor.exe` du dossier `tor bundle/` est utilisé. Ailleurs : `tor` installé sur le système |
+| **Tor**          | Connexion anonyme. Sous Windows : `bin/tor.exe` ([Tor Expert Bundle](https://www.torproject.org/download/tor/)). Ailleurs : `tor` installé sur le système |
 
 La fenêtre des réglages indique lesquels ont été trouvés.
 
-### Exécutable autonome
+### Exécutable et installeur
 
 ```bash
 python fetch_binaries.py
 ```
 
 ```bash
-python build.py
+python build.py --installer
 ```
 
-`fetch_binaries.py` télécharge dans `bin/` les programmes Windows dont l'appli a besoin : **ffmpeg**
-et **ffprobe** ([yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds)) et **Deno**
-([denoland/deno](https://github.com/denoland/deno)), en vérifiant l'empreinte SHA-256 publiée avec
-chaque release. `build.py` crée ensuite `dist/Glane/` avec PyInstaller (`--onefile` pour un
-fichier unique, plus lent à démarrer) et copie `bin/` à côté de l'exécutable : avec le `tor.exe`
-déjà embarqué, l'utilisateur final n'a rien à installer. Ces programmes pèsent lourd (plus de
-100 Mo) : c'est le prix d'un exécutable vraiment autonome.
+`fetch_binaries.py` télécharge dans `bin/` la dernière version des programmes Windows dont l'appli
+a besoin : **ffmpeg** et **ffprobe** ([yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds)),
+**Deno** ([denoland/deno](https://github.com/denoland/deno)) et **Tor**
+([Tor Expert Bundle](https://www.torproject.org/download/tor/)), en vérifiant l'empreinte SHA-256
+publiée avec chacun. `build.py` crée ensuite `dist/Glane/` avec PyInstaller et copie `bin/` à
+côté de l'exécutable : l'utilisateur final n'a rien à installer. Avec `--installer`, il construit
+aussi `dist/Glane-setup.exe` avec [Inno Setup 6](https://jrsoftware.org/isinfo.php) (script :
+`installer/glane.iss`). Sans `--installer`, `--onefile` donne un fichier unique, plus lent à
+démarrer. Ces programmes pèsent lourd (plus de 100 Mo) : c'est le prix d'une appli vraiment autonome.
 
 `bin/` sert aussi quand on lance l'appli depuis les sources, et n'est pas versionné.
 ffmpeg est distribué sous licence GPL (sa licence est copiée dans `bin/ffmpeg-LICENSE.txt`),
-Deno sous licence MIT.
+Deno sous licence MIT, Tor sous licence BSD (`bin/tor-LICENSE.txt`).
 
-Le workflow GitHub Actions `.github/workflows/build.yml` lance les tests, télécharge ffmpeg et Deno,
-puis construit l'exécutable Windows ; pousser un tag `v1.2.3` publie le zip dans une release (pense
-à mettre le même numéro dans `config/settings.json`, c'est lui que l'updater compare).
+Le workflow GitHub Actions `.github/workflows/build.yml` lance les tests, télécharge ffmpeg, Deno et
+Tor, construit l'appli et son installeur, puis vérifie sur Windows que l'installeur installe,
+que l'appli installée démarre (`Glane.exe --self-test`), qu'une réinstallation par-dessus
+fonctionne et que la désinstallation nettoie. Pour publier une version :
+
+1. mettre le nouveau numéro dans `config/settings.json` (c'est lui que l'updater compare) ;
+2. pousser le tag correspondant, par exemple `v1.3.0`. Le workflow refuse un tag différent de
+   `config/settings.json`, puis publie `Glane-setup.exe` et `Glane-windows.zip` dans une release.
+
+Les appli déjà installées la détectent au démarrage suivant et se mettent à jour.
 
 ### Tests
 
@@ -122,7 +151,8 @@ HTTP local : ils vérifient fusion, conversions, pause / reprise et coupures ré
 | `app/formatter.py`     | Mise en forme des infos et arbre des options (anytree)                      |
 | `app/queue_manager.py` | File d'attente : enchaînement, pause, reprise, sauvegarde                   |
 | `app/tor_proxy.py`     | Démarrage / arrêt de Tor                                                    |
-| `app/updater.py`       | Mises à jour de l'appli et de yt-dlp                                        |
+| `app/updater.py`       | Mises à jour de l'appli (via l'installeur) et de yt-dlp                     |
+| `installer/glane.iss`  | Installeur Windows (Inno Setup) : installation et mises à jour              |
 | `app/settings.py`, `i18n.py`, `paths.py`, `net.py`, `theme.py`, `icons.py` | Réglages, textes, chemins, réseau, couleurs, icônes |
 
 Les réglages, la file et le journal (`glane.log`) sont dans `%APPDATA%\Glane` (Windows),
@@ -156,11 +186,28 @@ downloading videos and music, with the ability to anonymize connections through 
   can pick **My proxy / VPN** instead and paste the SOCKS5 or HTTP address given by their VPN
   service or server. A download requested through Tor or the proxy never falls back to a direct
   connection.
-- **Updates**: the app checks GitHub releases at startup and keeps **yt-dlp** itself up to date
-  (downloaded from PyPI, checksum verified) without rebuilding the executable.
+- **Automatic updates**: the app checks GitHub releases at startup. When installed with
+  `Glane-setup.exe`, it downloads the new version in the background (SHA-256 verified) and
+  installs it when you click "restart" in the status bar, or when you close the app. ffmpeg, Deno
+  and Tor are updated along with it. The portable zip and the sources just open the release page.
+  The app also keeps **yt-dlp** itself up to date (downloaded from PyPI, checksum verified).
 - Light / dark theme, French or English interface.
 
-### Install and run
+### Install (Windows)
+
+1. Download [`Glane-setup.exe`](https://github.com/Chacun-glane-ce-qu-il-peut/Glane/releases/latest/download/Glane-setup.exe)
+   (latest version). If the browser says the file "isn't commonly downloaded", choose **Keep**.
+2. Run it. The executable is not signed, so Windows shows "Windows protected your PC": click
+   **More info**, then **Run anyway**.
+3. Follow the wizard. No administrator rights needed: Glane installs into
+   `%LOCALAPPDATA%\Programs\Glane` with a Start menu shortcut, and can be uninstalled from
+   **Settings → Apps**.
+
+New versions then install themselves. Settings and the download queue of an older version
+(unzipped folder, or WebVidDL) are kept; the old folder can be deleted. A portable
+`Glane-windows.zip` is also published with each release, but it does not update itself.
+
+### Run from source
 
 Python 3.10+.
 
@@ -174,23 +221,25 @@ python main.py
 
 External programs, looked up in a `bin/` folder next to the app and then in the `PATH`:
 **ffmpeg** + ffprobe (merging, conversion, re-encoding), **Deno** or Node (JavaScript runtime
-yt-dlp needs for YouTube) and **Tor** (the bundled `tor.exe` is used on Windows).
+yt-dlp needs for YouTube) and **Tor** (`bin/tor.exe` on Windows).
 
-### Standalone executable
+### Executable and installer
 
 ```bash
 python fetch_binaries.py
 ```
 
 ```bash
-python build.py
+python build.py --installer
 ```
 
-`fetch_binaries.py` downloads the Windows programs the app needs into `bin/` (**ffmpeg**, ffprobe
-and **Deno**, SHA-256 verified); `build.py` then builds `dist/Glane/` with PyInstaller
-(`--onefile` for a single file) and copies `bin/` next to the executable, so end users have nothing
-to install. The GitHub Actions workflow runs the tests, fetches the binaries and builds the Windows
-executable; pushing a `v1.2.3` tag publishes it as a release.
+`fetch_binaries.py` downloads the latest Windows programs the app needs into `bin/` (**ffmpeg**,
+ffprobe, **Deno** and **Tor**, SHA-256 verified); `build.py` then builds `dist/Glane/` with
+PyInstaller, copies `bin/` next to the executable and, with `--installer`, builds
+`dist/Glane-setup.exe` with Inno Setup 6 (`installer/glane.iss`). The GitHub Actions workflow runs
+the tests, builds the app and its installer, and checks on Windows that installing, starting the
+installed app, reinstalling over it and uninstalling all work. To release: set the version in
+`config/settings.json`, then push the matching tag (e.g. `v1.3.0`); installed apps update themselves.
 
 ### Tests
 

@@ -1,5 +1,4 @@
 # Tests de TorProxy avec un faux programme tor (script qui imite ses messages)
-import os
 import stat
 import sys
 
@@ -57,9 +56,14 @@ def test_missing_tor(monkeypatch):
         TorProxy().start()
 
 
-def test_bundled_tor_path_exists():
-    bundle = paths.resource_dir() / paths.TOR_BUNDLE / "tor.exe"
-    assert os.path.isfile(bundle)
+def test_tor_is_found_in_bin(tmp_path, monkeypatch):
+    """tor.exe livré par fetch_binaries.py dans bin/, à côté de l'exécutable."""
+    monkeypatch.setattr(paths, "app_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "_binary_cache", {})
+    (tmp_path / "bin").mkdir()
+    tor = tmp_path / "bin" / ("tor.exe" if sys.platform == "win32" else "tor")
+    tor.write_text("")
+    assert paths.find_tor() == str(tor)
 
 
 def socks5_server(seen):

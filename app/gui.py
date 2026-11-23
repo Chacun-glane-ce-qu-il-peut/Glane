@@ -2,6 +2,7 @@
 import logging
 import queue
 import sys
+from tkinter import messagebox
 
 from customtkinter import (
     CTk,
@@ -659,7 +660,8 @@ class GUI:
         if self.notice:
             text, color = self.notice, theme.ACCENT_TEXT
         elif self.app_update:
-            text, color = t("upd.app", v=self.app_update["version"]), theme.ACCENT_TEXT
+            key = "upd.app_ready" if self.app_update.get("installer_path") else "upd.app"
+            text, color = t(key, v=self.app_update["version"]), theme.ACCENT_TEXT
         elif not self.controller.downloader.has_ffmpeg():
             text, color = t("status.ffmpeg_missing"), theme.WARNING
         elif not paths.find_js_runtimes():
@@ -681,10 +683,20 @@ class GUI:
 
     def show_app_update(self, update):
         self.app_update = update
+        self.refresh_status()
 
     def on_status_click(self):
-        if self.app_update and not self.notice:
+        if not self.app_update or self.notice:
+            return
+        if not self.app_update.get("installer_path"):
             self.controller.open_url(self.app_update["url"])
+            return
+        # nouvelle version téléchargée : on redémarre pour l'installer
+        counts = self.controller.queue.counts()
+        if counts[ACTIVE] or counts[QUEUED]:
+            if not messagebox.askyesno(self.settings.app_name, t("upd.restart_confirm"), parent=self.root):
+                return
+        self.on_closing(restart_for_update=True)
 
     # ------------------------------------------------------------------
     # Connexion anonyme (Tor ou proxy de l'utilisateur)
@@ -729,10 +741,11 @@ class GUI:
             return
         self.settings_dialog = SettingsDialog(self)
 
-    def on_closing(self):
-        # met en pause les téléchargements en cours, enregistre la file, stoppe Tor
+    def on_closing(self, restart_for_update=False):
+        # met en pause les téléchargements en cours, enregistre la file, stoppe Tor,
+        # puis lance l'installation de la nouvelle version si elle est prête
         self._closing = True
         try:
-            self.controller.event_on_closing()
+            self.controller.event_on_closing(restart_for_update)
         finally:
             self.root.destroy()

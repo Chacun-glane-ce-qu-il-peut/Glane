@@ -215,7 +215,16 @@ STRINGS = {
     "upd.failed": ("Vérification impossible : {v}", "Update check failed: {v}"),
     "upd.app": ("Nouvelle version {v} disponible — clique pour la télécharger",
                 "New version {v} available — click to download"),
-    "upd.ytdlp_downloading": ("Mise à jour de yt-dlp {v}…", "Updating yt-dlp {v}…"),
+    "upd.app_downloading": ("Téléchargement de Glane {v}…", "Downloading Glane {v}…"),
+    "upd.app_ready": ("Glane {v} est prête — clique pour redémarrer (sinon : à la fermeture)",
+                      "Glane {v} is ready — click to restart (otherwise: when you close the app)"),
+    "upd.restart_confirm": ("Glane va se fermer pour installer la nouvelle version, puis se relancer.\n\n"
+                            "Les téléchargements en cours seront mis en pause : il suffira de cliquer "
+                            "sur « Tout reprendre ». Continuer ?",
+                            "Glane will close to install the new version, then start again.\n\n"
+                            "Downloads in progress will be paused: just click “Resume all” afterwards. "
+                            "Continue?"),
+    "upd.ytdlp_downloading":("Mise à jour de yt-dlp {v}…", "Updating yt-dlp {v}…"),
     "upd.ytdlp_done": ("yt-dlp {v} installé — redémarre l'appli pour l'utiliser",
                        "yt-dlp {v} installed — restart the app to use it"),
 

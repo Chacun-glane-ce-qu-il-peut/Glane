@@ -8,7 +8,6 @@ from pathlib import Path
 
 APP_NAME = "Glane"
 LEGACY_APP_NAME = "WebVidDL"  # ancien nom : ses données sont reprises au premier lancement
-TOR_BUNDLE = Path("tor bundle") / "tor-expert-bundle-windows-x86_64-14.5.3" / "tor"
 JS_RUNTIMES = ("deno", "node", "bun", "quickjs")  # ordre de préférence de yt-dlp
 
 
@@ -18,7 +17,7 @@ def is_frozen():
 
 
 def resource_dir():
-    """Dossier des ressources en lecture seule (config/, tor bundle/)."""
+    """Dossier des ressources en lecture seule (config/, assets/)."""
     if is_frozen():
         return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
     return Path(__file__).resolve().parent.parent
@@ -110,11 +109,7 @@ def find_js_runtimes():
 
 
 def find_tor():
-    """tor.exe embarqué sous Windows, sinon le tor installé sur le système."""
-    if sys.platform == "win32":
-        bundled = resource_dir() / TOR_BUNDLE / "tor.exe"
-        if bundled.is_file():
-            return str(bundled)
+    """tor.exe du dossier bin/ (Windows, mis à jour à chaque release), sinon le tor du système."""
     return find_binary("tor")
 
 
