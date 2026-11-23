@@ -335,7 +335,9 @@ class Controller:
     # -------------------------------------------------------------- fermeture
     def start(self):
         """Après la création de la fenêtre : vérification des mises à jour au démarrage."""
-        updater.cleanup_updates(self.settings.version)
+        if updater.cleanup_updates(self.settings.version):
+            # premier lancement après une mise à jour automatique : on le dit
+            self.gui.show_notice(t("upd.app_installed", v=self.settings.version), 15000)
         self.gui.refresh_anon_mode()
         self.gui.set_anon_status(t(f"{self.network.mode}.off"), "off")
         if self.settings.get("auto_update"):

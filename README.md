@@ -124,9 +124,13 @@ Tor, construit l'appli et son installeur, puis vérifie sur Windows que l'instal
 que l'appli installée démarre (`Glane.exe --self-test`), qu'une réinstallation par-dessus
 fonctionne et que la désinstallation nettoie. Pour publier une version :
 
-1. mettre le nouveau numéro dans `config/settings.json` (c'est lui que l'updater compare) ;
-2. pousser le tag correspondant, par exemple `v1.3.0`. Le workflow refuse un tag différent de
-   `config/settings.json`, puis publie `Glane-setup.exe` et `Glane-windows.zip` dans une release.
+1. mettre le nouveau numéro dans `config/settings.json` (c'est lui que l'updater compare) et
+   l'amener sur `main` ;
+2. sur GitHub, onglet **Actions → Build → Run workflow**, branche `main`, cocher **Publier la
+   release**. Le workflow crée le tag (`v1.3.0`...), puis publie `Glane-setup.exe` et
+   `Glane-windows.zip` dans une release. Il refuse une version déjà publiée.
+   (Pousser soi-même le tag `v1.3.0` marche aussi ; un tag différent de `config/settings.json`
+   est refusé.)
 
 Les appli déjà installées la détectent au démarrage suivant et se mettent à jour.
 
@@ -239,7 +243,9 @@ PyInstaller, copies `bin/` next to the executable and, with `--installer`, build
 `dist/Glane-setup.exe` with Inno Setup 6 (`installer/glane.iss`). The GitHub Actions workflow runs
 the tests, builds the app and its installer, and checks on Windows that installing, starting the
 installed app, reinstalling over it and uninstalling all work. To release: set the version in
-`config/settings.json`, then push the matching tag (e.g. `v1.3.0`); installed apps update themselves.
+`config/settings.json` on `main`, then run the workflow from **Actions → Build → Run workflow** with
+**Publier la release** checked (or push the matching tag, e.g. `v1.3.0`); installed apps update
+themselves.
 
 ### Tests
 
