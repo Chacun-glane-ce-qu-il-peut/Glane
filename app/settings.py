@@ -9,7 +9,7 @@ from app import paths
 log = logging.getLogger(__name__)
 
 FALLBACK_INFO = {
-    "app_name": "WebVidDL",
+    "app_name": "Glane",
     "version": "0.0.0",
     "github_repo": "",
     "defaults": {},
@@ -93,7 +93,7 @@ class Settings:
 
     @property
     def app_name(self):
-        return str(self.app_info.get("app_name", "WebVidDL"))
+        return str(self.app_info.get("app_name", "Glane"))
 
     @property
     def download_dir(self):

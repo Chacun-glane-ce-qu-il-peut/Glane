@@ -1,6 +1,6 @@
-# WebVidDL (appli-yt-dlp)
+# Glane
 
-![WebVidDL](docs/screenshot.png)
+![Glane](docs/screenshot.png)
 
 ## FR
 
@@ -88,7 +88,7 @@ python build.py
 `fetch_binaries.py` télécharge dans `bin/` les programmes Windows dont l'appli a besoin : **ffmpeg**
 et **ffprobe** ([yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds)) et **Deno**
 ([denoland/deno](https://github.com/denoland/deno)), en vérifiant l'empreinte SHA-256 publiée avec
-chaque release. `build.py` crée ensuite `dist/WebVidDL/` avec PyInstaller (`--onefile` pour un
+chaque release. `build.py` crée ensuite `dist/Glane/` avec PyInstaller (`--onefile` pour un
 fichier unique, plus lent à démarrer) et copie `bin/` à côté de l'exécutable : avec le `tor.exe`
 déjà embarqué, l'utilisateur final n'a rien à installer. Ces programmes pèsent lourd (plus de
 100 Mo) : c'est le prix d'un exécutable vraiment autonome.
@@ -125,8 +125,9 @@ HTTP local : ils vérifient fusion, conversions, pause / reprise et coupures ré
 | `app/updater.py`       | Mises à jour de l'appli et de yt-dlp                                        |
 | `app/settings.py`, `i18n.py`, `paths.py`, `net.py`, `theme.py`, `icons.py` | Réglages, textes, chemins, réseau, couleurs, icônes |
 
-Les réglages, la file et le journal (`webviddl.log`) sont dans `%APPDATA%\WebVidDL` (Windows),
-`~/Library/Application Support/WebVidDL` (macOS) ou `~/.config/WebVidDL` (Linux).
+Les réglages, la file et le journal (`glane.log`) sont dans `%APPDATA%\Glane` (Windows),
+`~/Library/Application Support/Glane` (macOS) ou `~/.config/Glane` (Linux). L'appli s'appelait
+WebVidDL : au premier lancement, le dossier `WebVidDL` est repris automatiquement.
 
 ---
 
@@ -186,7 +187,7 @@ python build.py
 ```
 
 `fetch_binaries.py` downloads the Windows programs the app needs into `bin/` (**ffmpeg**, ffprobe
-and **Deno**, SHA-256 verified); `build.py` then builds `dist/WebVidDL/` with PyInstaller
+and **Deno**, SHA-256 verified); `build.py` then builds `dist/Glane/` with PyInstaller
 (`--onefile` for a single file) and copies `bin/` next to the executable, so end users have nothing
 to install. The GitHub Actions workflow runs the tests, fetches the binaries and builds the Windows
 executable; pushing a `v1.2.3` tag publishes it as a release.

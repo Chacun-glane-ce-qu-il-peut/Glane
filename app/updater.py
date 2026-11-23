@@ -19,10 +19,12 @@ import zipfile
 from importlib import metadata
 
 from app import net, paths
+from app.i18n import t
 
 log = logging.getLogger(__name__)
 
 GITHUB_API = "https://api.github.com/repos/{repo}/releases/latest"
+GITHUB_REPO_API = "https://api.github.com/repos/{repo}"
 PYPI_API = "https://pypi.org/pypi/{package}/json"
 PYPI_VERSION_API = "https://pypi.org/pypi/{package}/{version}/json"
 ALLOWED_DOWNLOAD_HOSTS = ("https://files.pythonhosted.org/",)
@@ -124,9 +126,18 @@ class Updater:
             release = net.http_get_json(GITHUB_API.format(repo=repo), proxy=proxy, timeout=15,
                                         headers={"Accept": "application/vnd.github+json"})
         except net.NetError as e:
-            if "HTTP Error 404" in str(e):  # aucune release publiée pour l'instant
-                return None
-            raise
+            if "HTTP Error 404" not in str(e):
+                raise
+            # 404 : soit aucune release n'est encore publiée, soit le dépôt est privé
+            # (GitHub répond 404 aux visiteurs anonymes) ou n'existe pas.
+            try:
+                net.http_get_json(GITHUB_REPO_API.format(repo=repo), proxy=proxy, timeout=15,
+                                  headers={"Accept": "application/vnd.github+json"})
+            except net.NetError as repo_error:
+                if "HTTP Error 404" in str(repo_error):
+                    raise net.NetError(t("upd.repo_unreachable", v=repo)) from e
+                raise
+            return None
         tag = release.get("tag_name") or ""
         if not is_newer(tag, self.settings.version):
             return None

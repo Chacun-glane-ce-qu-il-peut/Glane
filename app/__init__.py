@@ -1,1 +1,1 @@
-"""WebVidDL - interface graphique pour yt-dlp."""
+"""Glane - interface graphique pour yt-dlp."""

@@ -6,7 +6,8 @@ import sys
 import time
 from pathlib import Path
 
-APP_NAME = "WebVidDL"
+APP_NAME = "Glane"
+LEGACY_APP_NAME = "WebVidDL"  # ancien nom : ses données sont reprises au premier lancement
 TOR_BUNDLE = Path("tor bundle") / "tor-expert-bundle-windows-x86_64-14.5.3" / "tor"
 JS_RUNTIMES = ("deno", "node", "bun", "quickjs")  # ordre de préférence de yt-dlp
 
@@ -30,17 +31,30 @@ def app_dir():
     return Path(__file__).resolve().parent.parent
 
 
+def _config_base():
+    """Dossier où chaque système range les données des applications."""
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+
+
 def user_data_dir():
     """Dossier inscriptible par utilisateur (réglages, file, logs, mises à jour)."""
-    override = os.environ.get("WEBVIDDL_DATA_DIR")
+    override = os.environ.get("GLANE_DATA_DIR")
     if override:
         path = Path(override)
-    elif sys.platform == "win32":
-        path = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / APP_NAME
-    elif sys.platform == "darwin":
-        path = Path.home() / "Library" / "Application Support" / APP_NAME
     else:
-        path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / APP_NAME
+        base = _config_base()
+        path = base / APP_NAME
+        legacy = base / LEGACY_APP_NAME
+        if not path.exists() and legacy.is_dir():
+            # L'appli s'appelait WebVidDL : on reprend ses réglages, sa file, Tor...
+            try:
+                legacy.rename(path)
+            except OSError:  # dossier utilisé (ancienne version encore ouverte...) : on le garde tel quel
+                path = legacy
     path.mkdir(parents=True, exist_ok=True)
     return path
 

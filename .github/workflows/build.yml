@@ -44,13 +44,13 @@ jobs:
           ./bin/deno.exe --version
       - run: python build.py --require-bin
       - name: Zip
-        run: Compress-Archive -Path dist/WebVidDL -DestinationPath WebVidDL-windows.zip
+        run: Compress-Archive -Path dist/Glane -DestinationPath Glane-windows.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: WebVidDL-windows
-          path: WebVidDL-windows.zip
+          name: Glane-windows
+          path: Glane-windows.zip
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" WebVidDL-windows.zip --title "WebVidDL ${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" Glane-windows.zip --title "Glane ${{ github.ref_name }}" --generate-notes
