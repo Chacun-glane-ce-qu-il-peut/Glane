@@ -2,7 +2,11 @@
 #
 # Deux choses se mettent à jour séparément :
 #   1. l'appli elle-même : on regarde la dernière "release" du dépôt GitHub indiqué
-#      dans config/settings.json et on propose de la télécharger ;
+#      dans config/settings.json. Si l'appli a été installée avec Glane-setup.exe, on
+#      télécharge le nouvel installeur (empreinte vérifiée) et on le lance en silence à
+#      la fermeture ou quand l'utilisateur clique sur « redémarrer » : il remplace les
+#      fichiers puis relance Glane. Sinon (zip portable, sources) on ouvre la page de
+#      la release ;
 #   2. yt-dlp : les sites changent sans arrêt et yt-dlp sort une version toutes les
 #      quelques semaines. Pour ne pas devoir reconstruire l'exécutable à chaque fois,
 #      on télécharge la dernière version depuis PyPI dans le dossier utilisateur et
@@ -14,6 +18,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 from importlib import metadata
@@ -28,6 +33,11 @@ GITHUB_REPO_API = "https://api.github.com/repos/{repo}"
 PYPI_API = "https://pypi.org/pypi/{package}/json"
 PYPI_VERSION_API = "https://pypi.org/pypi/{package}/{version}/json"
 ALLOWED_DOWNLOAD_HOSTS = ("https://files.pythonhosted.org/",)
+
+INSTALLER_ASSET = "Glane-setup.exe"   # nom du fichier publié dans chaque release
+APP_MUTEX = "Glane-running"           # même nom dans installer/glane.iss
+MAX_INSTALLER_SIZE = 1024 ** 3
+MAX_INSTALL_ATTEMPTS = 2              # au-delà, on repasse au lien vers la page de la release
 
 
 def parse_version(text):
@@ -109,6 +119,112 @@ def loaded_ytdlp_version():
     return __version__
 
 
+# ------------------------------------------------------- installeur de l'appli
+def update_dir():
+    return paths.user_data_dir() / "update"
+
+
+def is_installed():
+    """
+    True quand l'appli a été installée par Glane-setup.exe (le désinstalleur est à côté
+    de l'exécutable) : elle peut alors se mettre à jour toute seule. Le zip portable et
+    `python main.py` se contentent de prévenir.
+    """
+    return sys.platform == "win32" and paths.is_frozen() and any(paths.app_dir().glob("unins*.exe"))
+
+
+_mutex = None
+
+
+def hold_running_mutex():
+    """
+    Sous Windows, crée un mutex nommé qui existe tant que Glane est ouvert : l'installeur
+    s'en sert pour attendre la fermeture de l'appli avant de remplacer ses fichiers.
+    """
+    global _mutex
+    if sys.platform != "win32" or _mutex:
+        return
+    try:
+        import ctypes
+        _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, APP_MUTEX)
+    except (OSError, AttributeError) as e:
+        log.warning("Mutex %s non créé : %s", APP_MUTEX, e)
+
+
+def _installer_name(version):
+    return f"Glane-setup-{re.sub(r'[^0-9A-Za-z.-]', '', version)}.exe"
+
+
+def _read_attempts():
+    try:
+        with open(update_dir() / "attempts.json", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def install_attempts(version):
+    """Nombre de fois où l'installeur de `version` a été lancé sans que la version change."""
+    data = _read_attempts()
+    return int(data.get("attempts", 0)) if data.get("version") == version else 0
+
+
+def launch_installer(path, version, relaunch):
+    """
+    Lance l'installeur en silence. Il attend que Glane soit fermé (APP_MUTEX), remplace
+    les fichiers puis relance Glane si `relaunch`. L'appelant doit se fermer juste après.
+    """
+    folder = update_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    attempts = install_attempts(version) + 1  # lu avant d'ouvrir le fichier en écriture (qui le vide)
+    with open(folder / "attempts.json", "w", encoding="utf-8") as f:
+        json.dump({"version": version, "attempts": attempts}, f)
+    args = [str(path), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL",
+            f"/LOG={folder / 'install.log'}"]
+    if relaunch:
+        args.append("/RELAUNCH=1")
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     close_fds=True, creationflags=flags)
+    log.info("Installeur de Glane %s lancé (relance : %s)", version, relaunch)
+
+
+def cleanup_updates(current_version):
+    """
+    Au démarrage : supprime les installeurs déjà appliqués (version installée ou plus
+    ancienne) et les téléchargements interrompus. Un installeur plus récent est gardé :
+    il resservira sans être téléchargé à nouveau.
+    """
+    folder = update_dir()
+    if not folder.is_dir():
+        return
+    for entry in folder.iterdir():
+        match = re.fullmatch(r"Glane-setup-(.+)\.exe", entry.name)
+        if entry.name.endswith(".part") or (match and not is_newer(match.group(1), current_version)):
+            try:
+                entry.unlink()
+            except OSError:
+                pass
+    attempts = _read_attempts()
+    if attempts and not is_newer(attempts.get("version"), current_version):
+        log.info("Mise à jour vers %s appliquée", attempts.get("version"))
+        try:
+            os.remove(folder / "attempts.json")
+        except OSError:
+            pass
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class Updater:
     def __init__(self, settings):
         self.settings = settings
@@ -145,7 +261,64 @@ class Updater:
             "version": tag.lstrip("vV"),
             "url": release.get("html_url") or f"https://github.com/{repo}/releases/latest",
             "notes": release.get("body") or "",
+            "installer": self._installer_asset(release, repo),
         }
+
+    @staticmethod
+    def _installer_asset(release, repo):
+        """
+        Glane-setup.exe de la release, avec l'empreinte SHA-256 que GitHub calcule pour
+        chaque fichier publié. None s'il manque, ou si son adresse ou son empreinte sont
+        inattendues : on se contente alors d'ouvrir la page de la release.
+        """
+        prefix = f"https://github.com/{repo}/releases/download/".lower()
+        for asset in release.get("assets") or []:
+            if asset.get("name") != INSTALLER_ASSET:
+                continue
+            url = str(asset.get("browser_download_url") or "")
+            digest = str(asset.get("digest") or "").lower()
+            if url.lower().startswith(prefix) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                return {"url": url, "sha256": digest[7:], "size": int(asset.get("size") or 0)}
+            log.warning("Installeur de la release ignoré (adresse ou empreinte inattendue) : %s", url)
+        return None
+
+    def can_self_update(self, update):
+        """La nouvelle version peut-elle s'installer toute seule (sinon : lien vers la release) ?"""
+        if not (update and update.get("installer") and is_installed()):
+            return False
+        if install_attempts(update["version"]) >= MAX_INSTALL_ATTEMPTS:
+            log.warning("L'installation de %s a déjà échoué, voir %s", update["version"],
+                        update_dir() / "install.log")
+            return False
+        return True
+
+    def download_installer(self, update, proxy=None, on_progress=None):
+        """
+        Télécharge l'installeur de la nouvelle version dans le dossier utilisateur et
+        vérifie son empreinte SHA-256. Renvoie son chemin. S'il est déjà là (téléchargé
+        lors d'un lancement précédent) et intact, il n'est pas téléchargé à nouveau.
+        Lève net.NetError.
+        """
+        info = update["installer"]
+        folder = update_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / _installer_name(update["version"])
+        if target.is_file() and _sha256_file(target) == info["sha256"]:
+            return target
+        part = target.with_name(target.name + ".part")
+        try:
+            digest = net.http_download(info["url"], part, proxy=proxy, timeout=60,
+                                       max_bytes=MAX_INSTALLER_SIZE, on_progress=on_progress)
+            if digest != info["sha256"]:
+                raise net.NetError(f"checksum mismatch for {INSTALLER_ASSET} {update['version']}")
+            os.replace(part, target)
+        finally:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+        log.info("Installeur de Glane %s téléchargé : %s", update["version"], target)
+        return target
 
     # -------------------------------------------------------------- yt-dlp
     def check_ytdlp(self, proxy=None):

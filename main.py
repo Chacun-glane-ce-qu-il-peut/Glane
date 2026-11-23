@@ -17,6 +17,34 @@ def setup_logging():
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
+def self_test():
+    """
+    `Glane.exe --self-test` : vérifie, sans rester ouvert, que l'exécutable démarre
+    (Python, yt-dlp, interface) et trouve ses programmes. Utilisé par le workflow après
+    l'installation. Renvoie le code de sortie : 0 si tout va bien. Détails dans glane.log.
+    """
+    from app import paths
+    log = logging.getLogger("self-test")
+    try:
+        import tkinter
+
+        import customtkinter  # noqa: F401
+        from yt_dlp.version import __version__ as ytdlp_version
+
+        from app.gui import GUI  # noqa: F401  (tous les modules de l'interface)
+        root = tkinter.Tk()  # Tcl / Tk bien embarqués
+        root.destroy()
+        log.info("yt-dlp %s, Tk %s", ytdlp_version, tkinter.TkVersion)
+    except Exception:
+        log.exception("Échec du test de démarrage")
+        return 1
+    found = {"ffmpeg": paths.find_ffmpeg(), "ffprobe": paths.find_ffprobe(),
+             "deno": paths.find_js_runtimes().get("deno"), "tor": paths.find_tor()}
+    for name, path in found.items():
+        log.info("%s : %s", name, path or "introuvable")
+    return 0 if all(found.values()) else 1
+
+
 def main():
     # Exécutable sans console (PyInstaller --windowed) : stdout / stderr n'existent pas
     for stream in ("stdout", "stderr"):
@@ -28,6 +56,10 @@ def main():
     # téléchargée par l'updater si elle est plus récente que celle embarquée.
     from app import updater
     updater.load_ytdlp()
+    if "--self-test" in sys.argv[1:]:
+        sys.exit(self_test())
+    # signale à l'installeur que Glane est ouvert (il attend sa fermeture pour mettre à jour)
+    updater.hold_running_mutex()
 
     from app import i18n, paths
     from app.controller import Controller

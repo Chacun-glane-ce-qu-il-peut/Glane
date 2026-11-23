@@ -1,7 +1,9 @@
-# Lance les tests puis construit l'exécutable Windows.
-# - à chaque tag "v*" (ex : v1.0.0) : l'exécutable est publié dans une release GitHub,
-#   que l'updater de l'appli détecte ensuite ;
-# - à la demande, depuis l'onglet Actions ("Run workflow").
+# Lance les tests puis construit l'appli Windows et son installeur.
+# - à chaque tag "v*" (ex : v1.2.0) : Glane-setup.exe et le zip portable sont publiés
+#   dans une release GitHub. Les appli installées la détectent, téléchargent
+#   Glane-setup.exe et se mettent à jour toutes seules ;
+# - à la demande, depuis l'onglet Actions ("Run workflow") : rien n'est publié, les
+#   fichiers construits sont téléchargeables dans les "artifacts" de l'exécution.
 name: Build
 
 on:
@@ -17,6 +19,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check the tag matches config/settings.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(python3 -c "import json; print(json.load(open('config/settings.json'))['version'])")
+          if [ "${{ github.ref_name }}" != "v$version" ]; then
+            echo "Le tag ${{ github.ref_name }} ne correspond pas à la version v$version de config/settings.json"
+            exit 1
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -33,7 +43,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
-      - name: Fetch ffmpeg and Deno
+      - name: Fetch ffmpeg, Deno and Tor
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python fetch_binaries.py
@@ -42,15 +52,52 @@ jobs:
           ./bin/ffmpeg.exe -version
           ./bin/ffprobe.exe -version
           ./bin/deno.exe --version
-      - run: python build.py --require-bin
-      - name: Zip
+          ./bin/tor.exe --version
+      - name: Install Inno Setup
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+      - run: python build.py --require-bin --installer
+
+      # L'installeur fonctionne : installation, démarrage de l'appli installée,
+      # réinstallation par-dessus (comme une mise à jour), désinstallation.
+      - name: Test the installer
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Glane"
+          $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          function Check($ok, $message) {
+            if (-not $ok) {
+              Get-Content install.log -ErrorAction SilentlyContinue
+              Get-Content "$env:APPDATA\Glane\glane.log" -ErrorAction SilentlyContinue
+              throw $message
+            }
+          }
+          $p = Start-Process dist\Glane-setup.exe -ArgumentList ($silent + '/LOG=install.log') -Wait -PassThru
+          Check ($p.ExitCode -eq 0) "installation : code $($p.ExitCode)"
+          Check (Test-Path "$app\Glane.exe") "Glane.exe absent"
+          Check (Test-Path "$app\bin\tor.exe") "tor.exe absent"
+          Check (Test-Path "$app\unins000.exe") "désinstalleur absent"
+          $p = Start-Process "$app\Glane.exe" -ArgumentList '--self-test' -Wait -PassThru
+          Get-Content "$env:APPDATA\Glane\glane.log"
+          Check ($p.ExitCode -eq 0) "l'appli installée ne démarre pas correctement"
+          $p = Start-Process dist\Glane-setup.exe -ArgumentList ($silent + '/LOG=install.log') -Wait -PassThru
+          Check ($p.ExitCode -eq 0) "réinstallation : code $($p.ExitCode)"
+          $p = Start-Process "$app\unins000.exe" -ArgumentList $silent -Wait -PassThru
+          Start-Sleep -Seconds 3  # le désinstalleur finit dans un processus à part
+          Check (-not (Test-Path "$app\Glane.exe")) "Glane.exe toujours là après la désinstallation"
+
+      - name: Zip (portable version, no automatic update)
         run: Compress-Archive -Path dist/Glane -DestinationPath Glane-windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: Glane-windows
-          path: Glane-windows.zip
+          path: |
+            dist/Glane-setup.exe
+            Glane-windows.zip
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" Glane-windows.zip --title "Glane ${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" dist/Glane-setup.exe Glane-windows.zip --title "Glane ${{ github.ref_name }}" --generate-notes

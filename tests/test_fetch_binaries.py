@@ -1,6 +1,8 @@
 # Tests de fetch_binaries.py (les releases GitHub sont simulées)
 import hashlib
 import io
+import json
+import tarfile
 import zipfile
 
 import pytest
@@ -16,9 +18,27 @@ def make_zip(files):
     return buffer.getvalue()
 
 
+def make_tar(files):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, content in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            archive.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
+
+TOR_VERSION = "15.0.2"
+TOR_BASE = fetch_binaries.TOR_DIST.format(version=TOR_VERSION)
+TOR_NAME = fetch_binaries.TOR_ARCHIVE.format(version=TOR_VERSION)
+
+
 @pytest.fixture
 def github(monkeypatch):
-    """Fausses releases : ffmpeg avec checksums.sha256, Deno avec un .sha256sum façon PowerShell."""
+    """
+    Fausses releases : ffmpeg avec checksums.sha256, Deno avec un .sha256sum façon
+    PowerShell, Tor avec la liste d'empreintes du Tor Project.
+    """
     ffmpeg_zip = make_zip({
         "ffmpeg-master-latest-win64-gpl-shared/bin/ffmpeg.exe": b"ffmpeg",
         "ffmpeg-master-latest-win64-gpl-shared/bin/ffprobe.exe": b"ffprobe",
@@ -30,7 +50,21 @@ def github(monkeypatch):
     })
     deno_zip = make_zip({"deno.exe": b"deno"})
     sha = lambda data: hashlib.sha256(data).hexdigest()
+    tor_tar = make_tar({
+        "tor/tor.exe": b"tor",
+        "tor/tor-gencert.exe": b"gencert",
+        "tor/pluggable_transports/lyrebird.exe": b"lyrebird",
+        "docs/tor.txt": b"BSD",
+        "data/geoip": b"geoip",
+        "../evil.exe": b"evil",
+    })
     files = {
+        fetch_binaries.TOR_DOWNLOADS: json.dumps({"version": TOR_VERSION, "downloads": {}}).encode(),
+        TOR_BASE + fetch_binaries.TOR_CHECKSUMS: (
+            f"{'1' * 64}  tor-expert-bundle-linux-x86_64-{TOR_VERSION}.tar.gz\n"
+            f"{sha(tor_tar)}  {TOR_NAME}\n"
+            f"{'2' * 64}  {TOR_NAME}.asc\n").encode(),
+        TOR_BASE + TOR_NAME: tor_tar,
         "https://dl/ffmpeg-shared.zip": ffmpeg_zip,
         "https://dl/checksums.sha256": (f"{'0' * 64}  ffmpeg-master-latest-linux64-gpl.tar.xz\n"
                                          f"{sha(ffmpeg_zip)}  ffmpeg-master-latest-win64-gpl-shared.zip\n").encode(),
@@ -57,9 +91,12 @@ def test_fetch_extracts_only_what_is_needed(github, tmp_path):
     bin_dir = tmp_path / "bin"
     results = fetch_binaries.fetch(str(bin_dir))
     assert sorted(p.name for p in bin_dir.iterdir()) == [
-        "avcodec-62.dll", "deno.exe", "ffmpeg-LICENSE.txt", "ffmpeg.exe", "ffprobe.exe"]
+        "avcodec-62.dll", "deno.exe", "ffmpeg-LICENSE.txt", "ffmpeg.exe", "ffprobe.exe",
+        "tor-LICENSE.txt", "tor.exe"]
     assert (bin_dir / "ffmpeg.exe").read_bytes() == b"ffmpeg"
+    assert (bin_dir / "tor.exe").read_bytes() == b"tor"
     assert results["deno"] == ["deno.exe"]
+    assert results["tor"] == ["tor-LICENSE.txt", "tor.exe"]
     assert not (tmp_path / "evil.exe").exists()  # rien n'est écrit hors de bin/
 
 
@@ -90,3 +127,22 @@ def test_static_build_is_used_as_fallback(github):
     assert asset["name"] == "ffmpeg-master-latest-win64-gpl.zip"
     with pytest.raises(fetch_binaries.FetchError):
         fetch_binaries.find_asset({"assets": []}, fetch_binaries.SOURCES["ffmpeg"]["assets"])
+
+
+def test_wrong_tor_checksum_is_rejected(github, tmp_path):
+    github["files"][TOR_BASE + TOR_NAME] = make_tar({"tor/tor.exe": b"autre chose"})
+    with pytest.raises(fetch_binaries.FetchError, match="empreinte incorrecte"):
+        fetch_binaries.fetch(str(tmp_path / "bin"))
+    assert not (tmp_path / "bin" / "tor.exe").exists()
+
+
+def test_unexpected_tor_version_is_rejected(github, tmp_path):
+    github["files"][fetch_binaries.TOR_DOWNLOADS] = json.dumps({"version": "../../evil"}).encode()
+    with pytest.raises(fetch_binaries.FetchError, match="version de Tor inattendue"):
+        fetch_binaries.fetch(str(tmp_path / "bin"))
+
+
+def test_sha256_in_text_prefers_the_exact_file_name():
+    text = f"{'a' * 64}  tor.tar.gz\n{'b' * 64}  tor.tar.gz.asc\n"
+    assert fetch_binaries.sha256_in_text(text, "tor.tar.gz") == "a" * 64
+    assert fetch_binaries.sha256_in_text(text, "autre.tar.gz") is None

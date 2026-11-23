@@ -1,8 +1,11 @@
 # Tests de l'updater (les réponses de GitHub / PyPI sont simulées)
 import hashlib
+import http.server
 import io
 import json
+import subprocess
 import sys
+import threading
 import zipfile
 
 import pytest
@@ -72,7 +75,8 @@ def test_check_app(settings, pypi):
     pypi["release"] = {"tag_name": "v" + settings.version, "html_url": "https://example.org/r"}
     assert app_updater.check_app() is None  # déjà à jour
     pypi["release"] = {"tag_name": "v99.0.0", "html_url": "https://example.org/r", "body": "Nouveautés"}
-    assert app_updater.check_app() == {"version": "99.0.0", "url": "https://example.org/r", "notes": "Nouveautés"}
+    assert app_updater.check_app() == {"version": "99.0.0", "url": "https://example.org/r", "notes": "Nouveautés",
+                                       "installer": None}
 
 
 def test_private_repository_is_reported(settings, pypi):
@@ -137,3 +141,194 @@ def test_broken_runtime_falls_back_to_bundled(settings, pypi, monkeypatch):
         for name in [name for name in sys.modules if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")]:
             del sys.modules[name]
         sys.modules.update(saved)
+
+
+
+# ------------------------------------------------------- mise à jour de l'appli
+INSTALLER = b"MZ faux installeur de Glane 99.0.0"
+INSTALLER_SHA = hashlib.sha256(INSTALLER).hexdigest()
+
+
+def release_with_installer(settings, **asset):
+    repo = settings.app_info["github_repo"]
+    return {"tag_name": "v99.0.0", "html_url": "https://example.org/r", "assets": [
+        {"name": "Glane-windows.zip", "browser_download_url": f"https://github.com/{repo}/releases/download/v99.0.0/Glane-windows.zip"},
+        {"name": "Glane-setup.exe", "size": len(INSTALLER), "digest": "sha256:" + INSTALLER_SHA,
+         "browser_download_url": f"https://github.com/{repo}/releases/download/v99.0.0/Glane-setup.exe", **asset},
+    ]}
+
+
+@pytest.fixture
+def fake_download(monkeypatch):
+    """net.http_download simulé : écrit `content` et renvoie son empreinte."""
+    state = {"content": INSTALLER, "calls": 0}
+
+    def download(url, path, **kwargs):
+        state["calls"] += 1
+        with open(path, "wb") as f:
+            f.write(state["content"])
+        if kwargs.get("on_progress"):
+            kwargs["on_progress"](len(state["content"]), len(state["content"]))
+        return hashlib.sha256(state["content"]).hexdigest()
+
+    monkeypatch.setattr(net, "http_download", download)
+    return state
+
+
+def test_check_app_finds_the_installer(settings, pypi):
+    pypi["release"] = release_with_installer(settings)
+    update = updater.Updater(settings).check_app()
+    assert update["installer"] == {
+        "url": f"https://github.com/{settings.app_info['github_repo']}/releases/download/v99.0.0/Glane-setup.exe",
+        "sha256": INSTALLER_SHA, "size": len(INSTALLER)}
+
+
+@pytest.mark.parametrize("asset", [
+    {"browser_download_url": "https://evil.example/Glane-setup.exe"},   # ailleurs que dans le dépôt
+    {"digest": None},                                                    # pas d'empreinte publiée
+    {"digest": "md5:1234"},
+])
+def test_unexpected_installer_is_ignored(settings, pypi, asset):
+    pypi["release"] = release_with_installer(settings, **asset)
+    update = updater.Updater(settings).check_app()
+    assert update["version"] == "99.0.0" and update["installer"] is None  # on se contente du lien
+
+
+def test_self_update_only_when_installed(settings, pypi, monkeypatch):
+    pypi["release"] = release_with_installer(settings)
+    app_updater = updater.Updater(settings)
+    update = app_updater.check_app()
+    assert not updater.is_installed()          # tests : pas lancé depuis Glane-setup.exe
+    assert not app_updater.can_self_update(update)
+    monkeypatch.setattr(updater, "is_installed", lambda: True)
+    assert app_updater.can_self_update(update)
+    assert not app_updater.can_self_update(dict(update, installer=None))
+
+
+def test_download_installer(settings, fake_download):
+    update = {"version": "99.0.0", "installer": {"url": "https://x", "sha256": INSTALLER_SHA, "size": 0}}
+    app_updater = updater.Updater(settings)
+    path = app_updater.download_installer(update)
+    assert path == updater.update_dir() / "Glane-setup-99.0.0.exe"
+    assert path.read_bytes() == INSTALLER
+    assert app_updater.download_installer(update) == path  # déjà là et intact : pas retéléchargé
+    assert fake_download["calls"] == 1
+
+
+def test_corrupted_installer_is_rejected(settings, fake_download):
+    fake_download["content"] = b"autre chose"
+    update = {"version": "99.0.0", "installer": {"url": "https://x", "sha256": INSTALLER_SHA, "size": 0}}
+    with pytest.raises(net.NetError, match="checksum"):
+        updater.Updater(settings).download_installer(update)
+    assert list(updater.update_dir().iterdir()) == []  # ni installeur ni morceau de téléchargement
+
+
+def test_launch_installer(settings, monkeypatch, tmp_path):
+    launched = []
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: launched.append(args))
+    installer = tmp_path / "Glane-setup-99.0.0.exe"
+    updater.launch_installer(installer, "99.0.0", relaunch=True)
+    assert launched[0][0] == str(installer)
+    assert {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/RELAUNCH=1"} <= set(launched[0])
+    updater.launch_installer(installer, "99.0.0", relaunch=False)   # à la fermeture : pas de relance
+    assert "/RELAUNCH=1" not in launched[1]
+    assert updater.install_attempts("99.0.0") == 2
+
+
+def test_failed_installs_fall_back_to_the_release_page(settings, pypi, monkeypatch):
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: None)
+    monkeypatch.setattr(updater, "is_installed", lambda: True)
+    pypi["release"] = release_with_installer(settings)
+    app_updater = updater.Updater(settings)
+    update = app_updater.check_app()
+    for _ in range(updater.MAX_INSTALL_ATTEMPTS):  # l'installeur a été lancé, mais la version n'a pas changé
+        assert app_updater.can_self_update(update)
+        updater.launch_installer("Glane-setup.exe", "99.0.0", relaunch=True)
+    assert not app_updater.can_self_update(update)
+
+
+def test_cleanup_after_update(settings):
+    folder = updater.update_dir()
+    folder.mkdir(parents=True)
+    for name in ("Glane-setup-1.0.0.exe", f"Glane-setup-{settings.version}.exe", "Glane-setup-99.0.0.exe",
+                 "Glane-setup-99.0.0.exe.part", "install.log"):
+        (folder / name).write_bytes(b"x")
+    (folder / "attempts.json").write_text(json.dumps({"version": settings.version, "attempts": 1}))
+    updater.cleanup_updates(settings.version)
+    # l'installeur déjà appliqué est supprimé ; celui d'une version plus récente est gardé
+    assert sorted(p.name for p in folder.iterdir()) == ["Glane-setup-99.0.0.exe", "install.log"]
+
+
+def test_http_download(tmp_path):
+    """Vrai téléchargement HTTP local, par morceaux, avec l'empreinte du contenu."""
+    content = bytes(range(256)) * 4000  # ~1 Mo : plusieurs morceaux
+    (tmp_path / "setup.exe").write_bytes(content)
+    handler = lambda *args: http.server.SimpleHTTPRequestHandler(*args, directory=str(tmp_path))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.RequestHandlerClass.log_message = lambda *args: None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    progress = []
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/setup.exe"
+        digest = net.http_download(url, tmp_path / "out.exe", on_progress=lambda done, total: progress.append((done, total)))
+        with pytest.raises(net.NetError):
+            net.http_download(url, tmp_path / "small.exe", max_bytes=1000)
+    finally:
+        server.shutdown()
+    assert digest == hashlib.sha256(content).hexdigest()
+    assert (tmp_path / "out.exe").read_bytes() == content
+    assert progress[-1] == (len(content), len(content)) and len(progress) > 1
+
+
+# ------------------------------------------- mise à jour de l'appli : contrôleur
+class FakeUpdater:
+    def __init__(self, path):
+        self.path = path
+
+    def download_installer(self, update, proxy=None, on_progress=None):
+        on_progress(50, 100)
+        return self.path
+
+
+class RecordingGui:
+    def __init__(self):
+        self.calls = []
+
+    def call(self, function, *args):
+        self.calls.append((function.__name__, args))
+
+    def __getattr__(self, name):
+        def method(*args):
+            pass
+        method.__name__ = name
+        return method
+
+
+def test_ready_update_is_installed_on_closing(settings, monkeypatch, tmp_path):
+    from app.controller import Controller
+
+    launched = []
+    monkeypatch.setattr(updater, "launch_installer", lambda *args: launched.append(args))
+
+    class Queue:
+        def shutdown(self, timeout):
+            pass
+
+    class Network:
+        def disconnect(self):
+            pass
+
+    gui = RecordingGui()
+    controller = Controller(gui, None, None, Network(), Queue(), settings, FakeUpdater(tmp_path / "setup.exe"))
+    controller.event_on_closing()
+    assert launched == []  # rien de prêt : fermeture normale
+
+    controller._prepare_app_update({"version": "99.0.0", "url": "u", "installer": {}}, None)
+    shown = [args[0] for name, args in gui.calls if name == "show_app_update"]
+    assert shown[-1]["installer_path"] == str(tmp_path / "setup.exe")
+    assert any("50 %" in args[0] for name, args in gui.calls if name == "show_notice")
+
+    controller.event_on_closing(restart_for_update=True)   # clic sur « redémarrer »
+    controller.event_on_closing()                          # simple fermeture
+    assert launched == [(str(tmp_path / "setup.exe"), "99.0.0", True),
+                        (str(tmp_path / "setup.exe"), "99.0.0", False)]

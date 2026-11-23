@@ -1,4 +1,4 @@
-# Dépendances de WebVidDL
+# Dépendances de Glane
 # "default" ajoute les composants recommandés par yt-dlp lui-même
 # (yt-dlp-ejs pour YouTube, mutagen pour les pochettes, requests, ...).
 yt-dlp[default]
