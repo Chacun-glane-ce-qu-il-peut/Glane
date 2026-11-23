@@ -11,7 +11,7 @@
 #
 # L'installeur (installer/glane.iss) installe Glane pour l'utilisateur, sans droits
 # administrateur, et sert aussi aux mises à jour automatiques : l'appli le télécharge
-# et le lance en silence (voir app/updater.py).
+# et le lance sans poser de question (voir app/updater.py).
 import json
 import os
 import shutil

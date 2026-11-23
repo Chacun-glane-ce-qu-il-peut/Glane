@@ -3,7 +3,7 @@
 # Deux choses se mettent à jour séparément :
 #   1. l'appli elle-même : on regarde la dernière "release" du dépôt GitHub indiqué
 #      dans config/settings.json. Si l'appli a été installée avec Glane-setup.exe, on
-#      télécharge le nouvel installeur (empreinte vérifiée) et on le lance en silence à
+#      télécharge le nouvel installeur (empreinte vérifiée) et on le lance sans question à
 #      la fermeture ou quand l'utilisateur clique sur « redémarrer » : il remplace les
 #      fichiers puis relance Glane. Sinon (zip portable, sources) on ouvre la page de
 #      la release ;
@@ -172,15 +172,18 @@ def install_attempts(version):
 
 def launch_installer(path, version, relaunch):
     """
-    Lance l'installeur en silence. Il attend que Glane soit fermé (APP_MUTEX), remplace
+    Lance l'installeur sans question. Il attend que Glane soit fermé (APP_MUTEX), remplace
     les fichiers puis relance Glane si `relaunch`. L'appelant doit se fermer juste après.
+    /SILENT (et non /VERYSILENT) : une petite fenêtre de progression reste affichée pendant
+    l'installation. Sans elle, l'utilisateur croit que Glane a planté et le relance au
+    moment où ses fichiers sont remplacés ("Failed to load Python DLL").
     """
     folder = update_dir()
     folder.mkdir(parents=True, exist_ok=True)
     attempts = install_attempts(version) + 1  # lu avant d'ouvrir le fichier en écriture (qui le vide)
     with open(folder / "attempts.json", "w", encoding="utf-8") as f:
         json.dump({"version": version, "attempts": attempts}, f)
-    args = [str(path), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL",
+    args = [str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL",
             f"/LOG={folder / 'install.log'}"]
     if relaunch:
         args.append("/RELAUNCH=1")

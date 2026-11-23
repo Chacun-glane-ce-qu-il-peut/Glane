@@ -229,7 +229,7 @@ def test_launch_installer(settings, monkeypatch, tmp_path):
     installer = tmp_path / "Glane-setup-99.0.0.exe"
     updater.launch_installer(installer, "99.0.0", relaunch=True)
     assert launched[0][0] == str(installer)
-    assert {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/RELAUNCH=1"} <= set(launched[0])
+    assert {"/SILENT", "/SUPPRESSMSGBOXES", "/NOCANCEL", "/RELAUNCH=1"} <= set(launched[0])
     updater.launch_installer(installer, "99.0.0", relaunch=False)   # à la fermeture : pas de relance
     assert "/RELAUNCH=1" not in launched[1]
     assert updater.install_attempts("99.0.0") == 2

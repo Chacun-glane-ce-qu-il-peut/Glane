@@ -104,8 +104,15 @@ jobs:
           $p = Start-Process "$app\Glane.exe" -ArgumentList '--self-test' -Wait -PassThru
           Get-Content "$env:APPDATA\Glane\glane.log"
           Check ($p.ExitCode -eq 0) "l'appli installée ne démarre pas correctement"
-          $p = Start-Process dist\Glane-setup.exe -ArgumentList ($silent + '/LOG=install.log') -Wait -PassThru
-          Check ($p.ExitCode -eq 0) "réinstallation : code $($p.ExitCode)"
+          # réinstallation comme une mise à jour lancée par l'appli : fenêtre de progression, relance
+          $update = '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/RELAUNCH=1', '/LOG=install.log'
+          $p = Start-Process dist\Glane-setup.exe -ArgumentList $update -Wait -PassThru
+          Check ($p.ExitCode -eq 0) "mise à jour : code $($p.ExitCode)"
+          Start-Sleep -Seconds 5
+          $relaunched = Get-Process -Name Glane -ErrorAction SilentlyContinue
+          Check ($relaunched) "Glane n'a pas été relancé après la mise à jour"
+          $relaunched | Stop-Process -Force
+          Start-Sleep -Seconds 2
           $p = Start-Process "$app\unins000.exe" -ArgumentList $silent -Wait -PassThru
           Start-Sleep -Seconds 3  # le désinstalleur finit dans un processus à part
           Check (-not (Test-Path "$app\Glane.exe")) "Glane.exe toujours là après la désinstallation"

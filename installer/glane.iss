@@ -6,8 +6,8 @@
 ;   %LOCALAPPDATA%\Programs\Glane, avec un raccourci dans le menu Démarrer et une entrée
 ;   dans Paramètres > Applications pour le désinstaller ;
 ; - sert aussi aux mises à jour : l'appli télécharge Glane-setup.exe et le lance avec
-;   /VERYSILENT /RELAUNCH=1. Il attend que Glane soit fermé, remplace les fichiers puis
-;   relance Glane ;
+;   /SILENT /RELAUNCH=1 : aucune question, seulement une fenêtre de progression. Il attend
+;   que Glane soit fermé, remplace les fichiers puis relance Glane ;
 ; - les données de l'utilisateur (%APPDATA%\Glane : réglages, file, Tor, yt-dlp à jour)
 ;   ne sont jamais touchées, ni par les mises à jour ni par la désinstallation.
 
