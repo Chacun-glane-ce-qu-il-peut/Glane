@@ -24,6 +24,7 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 30       # un blocage ne doit pas occuper la machine pendant 6 h
     steps:
       - uses: actions/checkout@v4
       # avant de tout construire : la version à publier est cohérente et pas déjà publiée
@@ -52,13 +53,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest tests -q
 
   windows:
     needs: tests
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -106,7 +108,9 @@ jobs:
           Check ($p.ExitCode -eq 0) "l'appli installée ne démarre pas correctement"
           # réinstallation comme une mise à jour lancée par l'appli : fenêtre de progression, relance
           $update = '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/RELAUNCH=1', '/LOG=install.log'
-          $p = Start-Process dist\Glane-setup.exe -ArgumentList $update -Wait -PassThru
+          # pas de -Wait ici : il attendrait aussi le Glane relancé par l'installeur, qui reste ouvert
+          $p = Start-Process dist\Glane-setup.exe -ArgumentList $update -PassThru
+          Check ($p.WaitForExit(300000)) "mise à jour : l'installeur ne se termine pas"
           Check ($p.ExitCode -eq 0) "mise à jour : code $($p.ExitCode)"
           Start-Sleep -Seconds 5
           $relaunched = Get-Process -Name Glane -ErrorAction SilentlyContinue
