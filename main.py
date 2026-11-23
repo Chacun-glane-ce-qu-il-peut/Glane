@@ -6,11 +6,11 @@ import sys
 
 
 def setup_logging():
-    """Journal dans le dossier utilisateur (webviddl.log), utile pour comprendre une erreur."""
+    """Journal dans le dossier utilisateur (glane.log), utile pour comprendre une erreur."""
     from app import paths
 
     handlers = [logging.handlers.RotatingFileHandler(
-        paths.user_data_dir() / "webviddl.log", maxBytes=500_000, backupCount=1, encoding="utf-8")]
+        paths.user_data_dir() / "glane.log", maxBytes=500_000, backupCount=1, encoding="utf-8")]
     if not paths.is_frozen():
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.INFO, handlers=handlers,

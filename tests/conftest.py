@@ -13,7 +13,7 @@ from tests.media_server import MediaServer, build_media  # noqa: E402
 @pytest.fixture(autouse=True)
 def isolated_app(tmp_path, monkeypatch):
     """Chaque test a son propre dossier de données et l'interface en français."""
-    monkeypatch.setenv("WEBVIDDL_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("GLANE_DATA_DIR", str(tmp_path / "data"))
     i18n.set_language("fr")
 
 

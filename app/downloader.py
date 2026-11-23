@@ -26,7 +26,8 @@ from app.i18n import t
 
 log = logging.getLogger(__name__)
 
-TEMP_DIR_NAME = ".webviddl-tmp"
+TEMP_DIR_NAME = ".glane-tmp"
+LEGACY_TEMP_DIR_NAME = ".webviddl-tmp"  # ancien nom : fichiers partiels des téléchargements en pause
 OUTPUT_TEMPLATE = "%(title).150B.%(ext)s"
 
 # nom du post-processeur yt-dlp -> étape affichée dans la file
@@ -284,7 +285,11 @@ def _remove_file(path):
 
 def temp_dir_for(dest_dir, item_id):
     """Dossier des fichiers partiels d'un téléchargement (dans le dossier de destination)."""
-    return os.path.join(dest_dir, TEMP_DIR_NAME, item_id)
+    folder = os.path.join(dest_dir, TEMP_DIR_NAME, item_id)
+    legacy = os.path.join(dest_dir, LEGACY_TEMP_DIR_NAME, item_id)
+    if os.path.isdir(legacy) and not os.path.isdir(folder):
+        return legacy  # téléchargement mis en pause avant le changement de nom : on le reprend
+    return folder
 
 
 def make_temp_dir(dest_dir, item_id):
@@ -294,7 +299,7 @@ def make_temp_dir(dest_dir, item_id):
     if sys.platform == "win32":
         try:
             import ctypes
-            ctypes.windll.kernel32.SetFileAttributesW(os.path.join(dest_dir, TEMP_DIR_NAME), 0x02)  # caché
+            ctypes.windll.kernel32.SetFileAttributesW(os.path.dirname(folder), 0x02)  # caché
         except Exception:
             pass
     return folder
@@ -303,10 +308,11 @@ def make_temp_dir(dest_dir, item_id):
 def remove_temp_dir(dest_dir, item_id):
     """Supprime les fichiers partiels d'un téléchargement (et le dossier parent s'il est vide)."""
     shutil.rmtree(temp_dir_for(dest_dir, item_id), ignore_errors=True)
-    try:
-        os.rmdir(os.path.join(dest_dir, TEMP_DIR_NAME))
-    except OSError:
-        pass
+    for name in (TEMP_DIR_NAME, LEGACY_TEMP_DIR_NAME):
+        try:
+            os.rmdir(os.path.join(dest_dir, name))
+        except OSError:  # pas vide (autres téléchargements en pause) ou inexistant
+            pass
 
 
 class Downloader:

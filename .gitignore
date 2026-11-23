@@ -6,6 +6,7 @@ venv/
 build/
 dist/
 *.spec.bak
+.glane-tmp/
 .webviddl-tmp/
 /bin/
 *.spec

@@ -1,7 +1,7 @@
 # Construit l'exécutable autonome avec PyInstaller.
 #
-#   python build.py            -> dist/WebVidDL/ (dossier : démarre vite, recommandé)
-#   python build.py --onefile  -> dist/WebVidDL(.exe) (un seul fichier, démarrage plus lent)
+#   python build.py            -> dist/Glane/ (dossier : démarre vite, recommandé)
+#   python build.py --onefile  -> dist/Glane(.exe) (un seul fichier, démarrage plus lent)
 #
 # Si un dossier bin/ existe à la racine du projet (ffmpeg, ffprobe, deno...), il est
 # copié à côté de l'exécutable : l'utilisateur final n'a alors rien à installer.
@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-NAME = "WebVidDL"
+NAME = "Glane"
 TOR_DIR = os.path.join("tor bundle", "tor-expert-bundle-windows-x86_64-14.5.3", "tor")
 
 
