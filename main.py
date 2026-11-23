@@ -51,17 +51,26 @@ def main():
         if getattr(sys, stream) is None:
             setattr(sys, stream, open(os.devnull, "w", encoding="utf-8"))
     setup_logging()
+    self_testing = "--self-test" in sys.argv[1:]
+
+    # Glane déjà ouvert : on ramène sa fenêtre au premier plan au lieu d'en ouvrir une
+    # deuxième. Le verrou indique aussi à l'installeur que Glane tourne encore.
+    from app import paths
+    from app.single_instance import SingleInstance
+    instance = SingleInstance(paths.user_data_dir())
+    if not self_testing and not instance.acquire():
+        logging.getLogger(__name__).info("Glane est déjà ouvert : affichage de la fenêtre existante")
+        instance.notify()
+        return
 
     # À faire avant le premier import de yt-dlp : utilise la version de yt-dlp
     # téléchargée par l'updater si elle est plus récente que celle embarquée.
     from app import updater
     updater.load_ytdlp()
-    if "--self-test" in sys.argv[1:]:
+    if self_testing:
         sys.exit(self_test())
-    # signale à l'installeur que Glane est ouvert (il attend sa fermeture pour mettre à jour)
-    updater.hold_running_mutex()
 
-    from app import i18n, paths
+    from app import i18n
     from app.controller import Controller
     from app.downloader import Downloader
     from app.formatter import Formatter
@@ -85,8 +94,12 @@ def main():
                                      tor_attempts=TOR_ATTEMPTS)
     gui.controller = controller  # Set the controller in the GUI
     controller.start()
+    instance.listen(lambda: gui.call(gui.bring_to_front))  # Glane relancé pendant qu'il tourne
 
-    gui.run()  # Start the GUI event loop (after controller is set)
+    try:
+        gui.run()  # Start the GUI event loop (after controller is set)
+    finally:
+        instance.close()
 
 
 if __name__ == "__main__":

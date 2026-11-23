@@ -3,7 +3,7 @@
 # Deux choses se mettent à jour séparément :
 #   1. l'appli elle-même : on regarde la dernière "release" du dépôt GitHub indiqué
 #      dans config/settings.json. Si l'appli a été installée avec Glane-setup.exe, on
-#      télécharge le nouvel installeur (empreinte vérifiée) et on le lance en silence à
+#      télécharge le nouvel installeur (empreinte vérifiée) et on le lance sans question à
 #      la fermeture ou quand l'utilisateur clique sur « redémarrer » : il remplace les
 #      fichiers puis relance Glane. Sinon (zip portable, sources) on ouvre la page de
 #      la release ;
@@ -35,7 +35,6 @@ PYPI_VERSION_API = "https://pypi.org/pypi/{package}/{version}/json"
 ALLOWED_DOWNLOAD_HOSTS = ("https://files.pythonhosted.org/",)
 
 INSTALLER_ASSET = "Glane-setup.exe"   # nom du fichier publié dans chaque release
-APP_MUTEX = "Glane-running"           # même nom dans installer/glane.iss
 MAX_INSTALLER_SIZE = 1024 ** 3
 MAX_INSTALL_ATTEMPTS = 2              # au-delà, on repasse au lien vers la page de la release
 
@@ -133,24 +132,6 @@ def is_installed():
     return sys.platform == "win32" and paths.is_frozen() and any(paths.app_dir().glob("unins*.exe"))
 
 
-_mutex = None
-
-
-def hold_running_mutex():
-    """
-    Sous Windows, crée un mutex nommé qui existe tant que Glane est ouvert : l'installeur
-    s'en sert pour attendre la fermeture de l'appli avant de remplacer ses fichiers.
-    """
-    global _mutex
-    if sys.platform != "win32" or _mutex:
-        return
-    try:
-        import ctypes
-        _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, APP_MUTEX)
-    except (OSError, AttributeError) as e:
-        log.warning("Mutex %s non créé : %s", APP_MUTEX, e)
-
-
 def _installer_name(version):
     return f"Glane-setup-{re.sub(r'[^0-9A-Za-z.-]', '', version)}.exe"
 
@@ -172,15 +153,19 @@ def install_attempts(version):
 
 def launch_installer(path, version, relaunch):
     """
-    Lance l'installeur en silence. Il attend que Glane soit fermé (APP_MUTEX), remplace
+    Lance l'installeur sans question. Il attend que Glane soit fermé (mutex de
+    single_instance.py), remplace
     les fichiers puis relance Glane si `relaunch`. L'appelant doit se fermer juste après.
+    /SILENT (et non /VERYSILENT) : une petite fenêtre de progression reste affichée pendant
+    l'installation. Sans elle, l'utilisateur croit que Glane a planté et le relance au
+    moment où ses fichiers sont remplacés ("Failed to load Python DLL").
     """
     folder = update_dir()
     folder.mkdir(parents=True, exist_ok=True)
     attempts = install_attempts(version) + 1  # lu avant d'ouvrir le fichier en écriture (qui le vide)
     with open(folder / "attempts.json", "w", encoding="utf-8") as f:
         json.dump({"version": version, "attempts": attempts}, f)
-    args = [str(path), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL",
+    args = [str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL",
             f"/LOG={folder / 'install.log'}"]
     if relaunch:
         args.append("/RELAUNCH=1")

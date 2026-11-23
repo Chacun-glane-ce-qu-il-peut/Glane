@@ -219,10 +219,12 @@ STRINGS = {
     "upd.app_ready": ("Glane {v} est prête — clique pour redémarrer (sinon : à la fermeture)",
                       "Glane {v} is ready — click to restart (otherwise: when you close the app)"),
     "upd.app_installed": ("Glane a été mise à jour : version {v}", "Glane has been updated: version {v}"),
-    "upd.restart_confirm": ("Glane va se fermer pour installer la nouvelle version, puis se relancer.\n\n"
+    "upd.restart_confirm": ("Glane va se fermer pour installer la nouvelle version (une fenêtre montre "
+                            "la progression), puis se relancer tout seul.\n\n"
                             "Les téléchargements en cours seront mis en pause : il suffira de cliquer "
                             "sur « Tout reprendre ». Continuer ?",
-                            "Glane will close to install the new version, then start again.\n\n"
+                            "Glane will close to install the new version (a window shows the progress), "
+                            "then start again by itself.\n\n"
                             "Downloads in progress will be paused: just click “Resume all” afterwards. "
                             "Continue?"),
     "upd.ytdlp_downloading":("Mise à jour de yt-dlp {v}…", "Updating yt-dlp {v}…"),
