@@ -1,15 +1,22 @@
 # Lance les tests puis construit l'appli Windows et son installeur.
-# - à chaque tag "v*" (ex : v1.2.0) : Glane-setup.exe et le zip portable sont publiés
-#   dans une release GitHub. Les appli installées la détectent, téléchargent
-#   Glane-setup.exe et se mettent à jour toutes seules ;
-# - à la demande, depuis l'onglet Actions ("Run workflow") : rien n'est publié, les
-#   fichiers construits sont téléchargeables dans les "artifacts" de l'exécution.
+# - à la demande, depuis l'onglet Actions ("Run workflow") : les fichiers construits
+#   sont téléchargeables dans les "artifacts" de l'exécution. Avec la case "Publier la
+#   release" cochée (sur main), le workflow crée le tag v<version de config/settings.json>
+#   et publie la release ;
+# - à chaque tag "v*" poussé à la main (ex : v1.2.0) : publie aussi la release.
+# Les appli installées détectent la release, téléchargent Glane-setup.exe et se
+# mettent à jour toutes seules.
 name: Build
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publier la release (version de config/settings.json, depuis main)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -19,14 +26,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check the tag matches config/settings.json
-        if: startsWith(github.ref, 'refs/tags/')
+      # avant de tout construire : la version à publier est cohérente et pas déjà publiée
+      - name: Check the version to publish
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(python3 -c "import json; print(json.load(open('config/settings.json'))['version'])")
-          if [ "${{ github.ref_name }}" != "v$version" ]; then
-            echo "Le tag ${{ github.ref_name }} ne correspond pas à la version v$version de config/settings.json"
-            exit 1
+          if [ "${{ github.event_name }}" = push ]; then
+            if [ "${{ github.ref_name }}" != "v$version" ]; then
+              echo "::error::Le tag ${{ github.ref_name }} ne correspond pas à la version v$version de config/settings.json"
+              exit 1
+            fi
+          else
+            if [ "${{ github.ref }}" != refs/heads/main ]; then
+              echo "::error::Une release se publie depuis main (lancé depuis ${{ github.ref_name }})"
+              exit 1
+            fi
+            if gh api "repos/${{ github.repository }}/git/ref/tags/v$version" > /dev/null 2>&1; then
+              echo "::error::v$version est déjà publiée : change la version dans config/settings.json"
+              exit 1
+            fi
           fi
+          echo "Version à publier : v$version"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -97,7 +119,17 @@ jobs:
             dist/Glane-setup.exe
             Glane-windows.zip
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/Glane-setup.exe Glane-windows.zip --title "Glane ${{ github.ref_name }}" --generate-notes
+        run: |
+          $tag = "v" + (Get-Content config/settings.json -Raw | ConvertFrom-Json).version
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # release créée à la main sur GitHub : on y ajoute les fichiers
+            gh release upload $tag dist/Glane-setup.exe Glane-windows.zip --clobber
+          } else {
+            # crée aussi le tag s'il n'existe pas (bouton "Publier la release")
+            gh release create $tag dist/Glane-setup.exe Glane-windows.zip --target $env:GITHUB_SHA --title "Glane $tag" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

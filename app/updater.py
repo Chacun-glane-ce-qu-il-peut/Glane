@@ -197,10 +197,12 @@ def cleanup_updates(current_version):
     Au démarrage : supprime les installeurs déjà appliqués (version installée ou plus
     ancienne) et les téléchargements interrompus. Un installeur plus récent est gardé :
     il resservira sans être téléchargé à nouveau.
+    Renvoie la version installée si l'appli vient d'être mise à jour par son installeur
+    (premier lancement après la mise à jour), sinon None.
     """
     folder = update_dir()
     if not folder.is_dir():
-        return
+        return None
     for entry in folder.iterdir():
         match = re.fullmatch(r"Glane-setup-(.+)\.exe", entry.name)
         if entry.name.endswith(".part") or (match and not is_newer(match.group(1), current_version)):
@@ -209,12 +211,16 @@ def cleanup_updates(current_version):
             except OSError:
                 pass
     attempts = _read_attempts()
-    if attempts and not is_newer(attempts.get("version"), current_version):
-        log.info("Mise à jour vers %s appliquée", attempts.get("version"))
-        try:
-            os.remove(folder / "attempts.json")
-        except OSError:
-            pass
+    if not attempts or is_newer(attempts.get("version"), current_version):
+        return None  # rien de lancé, ou l'installation n'a pas abouti (on réessaiera)
+    try:
+        os.remove(folder / "attempts.json")
+    except OSError:
+        pass
+    if parse_version(attempts.get("version")) == parse_version(current_version):
+        log.info("Mise à jour vers %s appliquée", current_version)
+        return current_version
+    return None
 
 
 def _sha256_file(path):

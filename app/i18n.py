@@ -218,6 +218,7 @@ STRINGS = {
     "upd.app_downloading": ("Téléchargement de Glane {v}…", "Downloading Glane {v}…"),
     "upd.app_ready": ("Glane {v} est prête — clique pour redémarrer (sinon : à la fermeture)",
                       "Glane {v} is ready — click to restart (otherwise: when you close the app)"),
+    "upd.app_installed": ("Glane a été mise à jour : version {v}", "Glane has been updated: version {v}"),
     "upd.restart_confirm": ("Glane va se fermer pour installer la nouvelle version, puis se relancer.\n\n"
                             "Les téléchargements en cours seront mis en pause : il suffira de cliquer "
                             "sur « Tout reprendre ». Continuer ?",

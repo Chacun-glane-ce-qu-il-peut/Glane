@@ -254,9 +254,19 @@ def test_cleanup_after_update(settings):
                  "Glane-setup-99.0.0.exe.part", "install.log"):
         (folder / name).write_bytes(b"x")
     (folder / "attempts.json").write_text(json.dumps({"version": settings.version, "attempts": 1}))
-    updater.cleanup_updates(settings.version)
+    # premier lancement après la mise à jour : la version installée est signalée, une seule fois
+    assert updater.cleanup_updates(settings.version) == settings.version
+    assert updater.cleanup_updates(settings.version) is None
     # l'installeur déjà appliqué est supprimé ; celui d'une version plus récente est gardé
     assert sorted(p.name for p in folder.iterdir()) == ["Glane-setup-99.0.0.exe", "install.log"]
+
+
+def test_failed_update_is_not_reported_as_done(settings):
+    folder = updater.update_dir()
+    folder.mkdir(parents=True)
+    (folder / "attempts.json").write_text(json.dumps({"version": "99.0.0", "attempts": 1}))
+    assert updater.cleanup_updates(settings.version) is None   # toujours l'ancienne version
+    assert updater.install_attempts("99.0.0") == 1               # l'essai reste compté
 
 
 def test_http_download(tmp_path):
