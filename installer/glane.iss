@@ -14,7 +14,7 @@
 #ifndef AppVersion
   #error Passe la version : iscc /DAppVersion=1.2.0 installer\glane.iss (ou python build.py --installer)
 #endif
-; même nom que APP_MUTEX dans app/updater.py : il existe tant que Glane est ouvert
+; même nom que APP_MUTEX dans app/single_instance.py : il existe tant que Glane est ouvert
 #define AppMutex "Glane-running"
 
 [Setup]

@@ -54,6 +54,7 @@ par le réseau Tor.
   et les sources se contentent d'ouvrir la page de la release. L'appli met aussi à jour **yt-dlp**
   tout seul (téléchargé depuis PyPI, empreinte vérifiée), ce qui évite de sortir une nouvelle
   version à chaque fois qu'un site change.
+- **Une seule fenêtre** : relancer Glane alors qu'il est déjà ouvert ramène sa fenêtre au premier plan.
 - Thème clair / sombre, interface en français ou en anglais.
 
 ### Installation (Windows)
@@ -156,6 +157,7 @@ HTTP local : ils vérifient fusion, conversions, pause / reprise et coupures ré
 | `app/queue_manager.py` | File d'attente : enchaînement, pause, reprise, sauvegarde                   |
 | `app/tor_proxy.py`     | Démarrage / arrêt de Tor                                                    |
 | `app/updater.py`       | Mises à jour de l'appli (via l'installeur) et de yt-dlp                     |
+| `app/single_instance.py` | Une seule fenêtre : relancer Glane ramène celle déjà ouverte              |
 | `installer/glane.iss`  | Installeur Windows (Inno Setup) : installation et mises à jour              |
 | `app/settings.py`, `i18n.py`, `paths.py`, `net.py`, `theme.py`, `icons.py` | Réglages, textes, chemins, réseau, couleurs, icônes |
 

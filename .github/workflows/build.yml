@@ -106,6 +106,17 @@ jobs:
           $p = Start-Process "$app\Glane.exe" -ArgumentList '--self-test' -Wait -PassThru
           Get-Content "$env:APPDATA\Glane\glane.log"
           Check ($p.ExitCode -eq 0) "l'appli installée ne démarre pas correctement"
+          # une seule fenêtre : relancer Glane déjà ouvert ramène la fenêtre existante
+          $first = Start-Process "$app\Glane.exe" -PassThru
+          Start-Sleep -Seconds 15
+          Check (-not $first.HasExited) "Glane ne reste pas ouvert"
+          $second = Start-Process "$app\Glane.exe" -PassThru
+          Check ($second.WaitForExit(30000)) "la deuxième ouverture de Glane ne se ferme pas"
+          Check (-not $first.HasExited) "la première fenêtre de Glane s'est fermée"
+          Check (@(Get-Process -Name Glane).Count -eq 1) "plusieurs Glane ouverts en même temps"
+          Check (Select-String -Path "$env:APPDATA\Glane\glane.log" -Pattern "déjà ouvert" -Quiet) "deuxième ouverture non détectée"
+          $first | Stop-Process -Force
+          Start-Sleep -Seconds 2
           # réinstallation comme une mise à jour lancée par l'appli : fenêtre de progression, relance
           $update = '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/RELAUNCH=1', '/LOG=install.log'
           # pas de -Wait ici : il attendrait aussi le Glane relancé par l'installeur, qui reste ouvert

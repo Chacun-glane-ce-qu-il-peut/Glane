@@ -309,6 +309,18 @@ class GUI:
     def run(self):
         self.root.mainloop()
 
+    def bring_to_front(self):
+        """Glane a été relancé alors qu'il était déjà ouvert : on montre la fenêtre existante."""
+        if self._closing:
+            return
+        if self.root.state() in ("iconic", "withdrawn"):
+            self.root.deiconify()
+        self.root.lift()
+        # passe devant les autres fenêtres un court instant, sans y rester
+        self.root.attributes("-topmost", True)
+        self.root.after(300, lambda: self.root.attributes("-topmost", False))
+        self.root.focus_force()
+
     def call(self, function, *args):
         """
         Demande l'exécution de function(*args) dans le thread de l'interface.
