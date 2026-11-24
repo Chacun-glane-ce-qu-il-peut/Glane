@@ -140,6 +140,14 @@ class Network:
             return self.proxy_url
         return None
 
+    @property
+    def strict(self):
+        """
+        Mode strict (option des réglages) : rien ne se connecte sans Tor ou le proxy, ni
+        recherche, ni miniature, ni téléchargement, ni mise à jour (voir Controller.check_updates).
+        """
+        return bool(self.settings.get("strict_anon"))
+
     def search_routes(self):
         """
         (via, liste des proxys à essayer) pour une recherche. Via Tor, chaque essai
@@ -149,6 +157,8 @@ class Network:
             return TOR, [self.tor.new_circuit_url for _ in range(TOR_ATTEMPTS)]
         if self.active == PROXY:
             return PROXY, [lambda: self.proxy_url]
+        if self.strict:
+            raise DownloadFailed(t("strict.search"))
         return None, [lambda: None]
 
     def ffmpeg_proxy(self, proxy):
@@ -165,7 +175,15 @@ class Network:
         """Proxy d'un élément de la file (lève DownloadFailed si sa connexion n'est plus là)."""
         via = getattr(item, "via", None)
         if via is None:
-            return None
+            if not self.strict:
+                return None
+            # mode strict : un téléchargement prévu en direct passe par la connexion active
+            # (plus protégée), jamais en direct
+            if self.active == TOR and self.tor.running:
+                return self.tor.new_circuit_url()
+            if self.active == PROXY and self.proxy_url:
+                return self.proxy_url
+            raise DownloadFailed(t("strict.download"))
         if via == TOR:
             if not self.tor.running:
                 raise DownloadFailed(t("err.tor_off"))
@@ -182,7 +200,7 @@ class Network:
     def proxy_for_thumbnail(self, via):
         """Proxy d'une miniature ; False s'il ne faut pas la charger (connexion absente)."""
         if via is None:
-            return None
+            return (self.current() or False) if self.strict else None
         if via == TOR:
             return self.tor.proxy_url or False
         return self.proxy_url if self.active == PROXY else False

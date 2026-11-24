@@ -62,3 +62,26 @@ def test_settings_connection_tab_and_bridges(gui, settings):
     gui.root.update()
     assert dialog.bridge_box.grid_info()
     dialog.close()
+
+
+def test_strict_mode_needs_confirmation(gui, settings, monkeypatch):
+    from app import gui_settings
+    from app.gui_settings import SettingsDialog
+
+    dialog = SettingsDialog(gui)
+    gui.root.update()
+    answers = []
+    monkeypatch.setattr(gui_settings.messagebox, "askyesno", lambda *args, **kwargs: answers.pop(0))
+
+    answers.append(False)                       # « Non » : le mode strict reste coupé
+    dialog.strict_switch.select()
+    dialog.on_strict()
+    assert not settings.get("strict_anon") and not dialog.strict_switch.get()
+
+    answers.append(True)                        # « Oui » : activé, et l'état le dit
+    dialog.strict_switch.select()
+    dialog.on_strict()
+    gui.root.update()
+    assert settings.get("strict_anon")
+    assert gui.anon_info.cget("text").startswith("Mode strict")
+    dialog.close()

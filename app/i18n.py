@@ -175,6 +175,17 @@ STRINGS = {
                            "Tor cannot connect through this bridge. Try another bridge: Settings → Connection."),
     "tor.via_bridge": (" · pont {v}", " · bridge {v}"),
 
+    # --- mode strict ---
+    "strict.off": ("Mode strict — rien ne se connecte tant que l'interrupteur est coupé",
+                   "Strict mode — nothing connects while the switch is off"),
+    "strict.search": ("Mode strict : active Tor (ou ton proxy) pour chercher, rien ne se connecte en direct.",
+                      "Strict mode: turn Tor (or your proxy) on to search, nothing connects directly."),
+    "strict.download": ("Mode strict : active Tor (ou ton proxy) pour lancer ce téléchargement, il ne se fera "
+                        "pas en direct.",
+                        "Strict mode: turn Tor (or your proxy) on to start this download, it will not run directly."),
+    "strict.updates": ("Mode strict : connecte Tor (ou ton proxy) pour vérifier les mises à jour.",
+                       "Strict mode: connect Tor (or your proxy) to check for updates."),
+
     # --- ponts Tor ---
     "bridge.none": ("Aucun", "None"),
     "bridge.snowflake": ("Snowflake", "Snowflake"),
@@ -231,6 +242,24 @@ STRINGS = {
     "set.anon.proxy": ("Mon proxy / VPN", "My proxy / VPN"),
     "set.anon.tor_hint": ("Rien à configurer : Tor démarre quand tu actives l'interrupteur de la fenêtre principale.",
                           "Nothing to set up: Tor starts when you turn on the switch in the main window."),
+    "set.strict": ("Mode strict : jamais de connexion sans Tor ou proxy", "Strict mode: never connect without Tor or a proxy"),
+    "set.strict.hint": ("Tant que l'interrupteur de la fenêtre principale est coupé, Glane ne se connecte à rien : "
+                        "ni recherche, ni téléchargement, ni mise à jour. Les mises à jour de Glane et de yt-dlp "
+                        "(corrections de sécurité, adaptations aux changements de YouTube…) ne sont vérifiées "
+                        "qu'une fois Tor ou ton proxy connecté : connecte-toi régulièrement pour les recevoir. "
+                        "Les liens ouverts dans ton navigateur ne sont pas concernés.",
+                        "While the switch of the main window is off, Glane connects to nothing: no search, no "
+                        "download, no update. Updates of Glane and yt-dlp (security fixes, adjustments to YouTube "
+                        "changes…) are only checked once Tor or your proxy is connected: connect regularly to get "
+                        "them. Links opened in your browser are not covered."),
+    "set.strict.confirm": ("Avec le mode strict, Glane ne se connecte jamais sans Tor ou ton proxy, même pour se "
+                           "mettre à jour.\n\nSi tu actives rarement Tor, tu ne recevras plus les mises à jour : "
+                           "les corrections de sécurité arriveront en retard, et les téléchargements YouTube peuvent "
+                           "cesser de marcher quand YouTube change.\n\nActiver le mode strict ?",
+                           "With strict mode, Glane never connects without Tor or your proxy, not even to update "
+                           "itself.\n\nIf you rarely turn Tor on, you will stop getting updates: security fixes "
+                           "will come late, and YouTube downloads may stop working when YouTube changes.\n\n"
+                           "Turn strict mode on?"),
     "set.bridge": ("Pont Tor", "Tor bridge"),
     "set.bridge.hint.none": ("Connexion directe au réseau Tor, la plus rapide. Choisis un pont seulement si Tor "
                              "est bloqué sur ton réseau ou dans ton pays, ou pour cacher à ton fournisseur "

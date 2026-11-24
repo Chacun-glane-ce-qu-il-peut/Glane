@@ -1,4 +1,6 @@
 # Fenêtre des réglages (3 onglets : Général, Connexion, À propos)
+from tkinter import messagebox
+
 from customtkinter import (
     CTkButton,
     CTkEntry,
@@ -18,7 +20,7 @@ from app.i18n import t
 from app.network import PROXY, TOR
 
 WIDTH = 520
-TABS_HEIGHT = 470
+TABS_HEIGHT = 560
 
 
 class SettingsDialog(CTkToplevel):
@@ -91,6 +93,15 @@ class SettingsDialog(CTkToplevel):
         self.anon_labels = {t("set.anon.tor"): TOR, t("set.anon.proxy"): PROXY}
         self.segmented(tab, "set.anon", self.anon_labels, self.gui.controller.network.mode, self.on_anon_mode,
                        first=True)
+
+        # mode strict : rien ne se connecte sans Tor ou le proxy (mises à jour comprises)
+        self.strict_switch = CTkSwitch(tab, text=t("set.strict"), font=theme.font(13), text_color=theme.TEXT,
+                                       command=self.on_strict)
+        if self.settings.get("strict_anon"):
+            self.strict_switch.select()
+        self.add(tab, self.strict_switch, pady=(12, 0))
+        self.add(tab, CTkLabel(tab, text=t("set.strict.hint"), font=theme.font(12), text_color=theme.MUTED,
+                               anchor="w", justify="left", wraplength=WIDTH - 60), pady=(4, 0))
 
         self.tor_hint = CTkLabel(tab, text=t("set.anon.tor_hint"), font=theme.font(12), text_color=theme.MUTED,
                                  anchor="w", justify="left", wraplength=WIDTH - 60)
@@ -302,6 +313,15 @@ class SettingsDialog(CTkToplevel):
         # un Tor déjà connecté garde ses anciens ponts : on le coupe pour qu'il reparte avec les nouveaux
         if self.gui.controller.network.active == TOR:
             self.gui.controller.anon_settings_changed()
+
+    def on_strict(self):
+        on = bool(self.strict_switch.get())
+        # à l'activation, on fait confirmer : sans Tor ni proxy, plus de mises à jour
+        if on and not messagebox.askyesno(t("set.strict"), t("set.strict.confirm"), parent=self):
+            self.strict_switch.deselect()
+            return
+        self.settings.set("strict_anon", on)
+        self.gui.controller.strict_changed()
 
     def on_anon_mode(self, mode):
         if mode == self.settings.get("anon_mode"):
