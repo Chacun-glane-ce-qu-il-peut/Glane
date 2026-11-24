@@ -84,6 +84,8 @@ class Controller:
                 if reason:
                     raise DownloadFailed(reason) from e
                 if attempt == len(routes):
+                    if via == TOR and doubts.get("youtube") is True:
+                        raise DownloadFailed(t("err.tor_youtube_refused", n=len(routes))) from e
                     if via == TOR:
                         raise DownloadFailed(t("err.tor_blocked", v=e, n=len(routes))) from e
                     raise
@@ -97,11 +99,14 @@ class Controller:
         kind = getattr(error, "kind", None)
         if kind in PERMANENT_ERRORS:
             return explain(error)
-        if kind == "youtube_unavailable" and "youtube" not in doubts:
-            # « Video unavailable » : vidéo inexistante, ou sortie Tor refusée. On demande à
-            # YouTube, par un autre circuit (ou la même connexion hors Tor), si elle existe.
+        video_id = getattr(error, "video_id", None)
+        if video_id and doubts.get("youtube") is None:
+            # Erreur de YouTube : vidéo inexistante, ou sortie Tor refusée ? Via Tor, YouTube
+            # répond souvent « robot » sans même dire si la vidéo existe. On le lui demande
+            # par un autre circuit (ou la même connexion hors Tor), à chaque échec tant que
+            # la réponse n'est pas nette.
             check_proxy = self.network.tor.new_circuit_url() if via == TOR else proxy
-            doubts["youtube"] = self.downloader.youtube_video_exists(error.video_id, check_proxy)
+            doubts["youtube"] = self.downloader.youtube_video_exists(video_id, check_proxy)
             if doubts["youtube"] is False:
                 return t("err.not_found")
         if kind in ("unreachable", "unsupported"):
