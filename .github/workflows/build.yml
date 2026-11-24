@@ -31,7 +31,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30       # un blocage ne doit pas occuper la machine pendant 6 h
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # avant de tout construire : la version à publier est cohérente et pas déjà publiée
       - name: Check the version to publish
         if: runner.os == 'Linux' && (startsWith(github.ref, 'refs/tags/') || inputs.publish)
@@ -55,13 +55,18 @@ jobs:
             fi
           fi
           echo "Version à publier : v$version"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - name: Install ffmpeg (Ubuntu)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: pip install -r requirements.txt pytest
+      # versions exactes et empreintes vérifiées (requirements-lock.txt), sauf yt-dlp :
+      # l'appli le met à jour toute seule, autant tester et livrer le dernier
+      - name: Install dependencies
+        run: |
+          pip install --require-hashes -r requirements-lock.txt
+          pip install --upgrade "yt-dlp[default]" pytest
       # sous Windows, les tests utilisent le ffmpeg (et Deno, Tor) que l'appli livre
       - name: Fetch ffmpeg, Deno and Tor (Windows)
         if: runner.os == 'Windows'
@@ -82,11 +87,14 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - run: pip install -r requirements.txt
+      - name: Install dependencies
+        run: |
+          pip install --require-hashes -r requirements-lock.txt
+          pip install --upgrade "yt-dlp[default]"
       - name: Fetch ffmpeg, Deno and Tor
         env:
           GITHUB_TOKEN: ${{ github.token }}

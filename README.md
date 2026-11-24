@@ -135,6 +135,12 @@ fonctionne et que la désinstallation nettoie. Pour publier une version :
 
 Les appli déjà installées la détectent au démarrage suivant et se mettent à jour.
 
+Le workflow installe les bibliothèques Python depuis `requirements-lock.txt` (versions exactes,
+empreintes vérifiées) : une nouvelle version de PyInstaller, customtkinter ou Pillow ne peut
+pas casser une release sans prévenir. Seul yt-dlp suit la dernière version, puisque l'appli le
+met de toute façon à jour toute seule. Pour passer aux dernières versions des bibliothèques,
+régénérer ce fichier (commande en tête de `requirements.txt`) et vérifier que le workflow passe.
+
 ### Tests
 
 ```bash
