@@ -22,7 +22,9 @@ log = logging.getLogger(__name__)
 
 NONE, SNOWFLAKE, OBFS4, MEEK, CUSTOM = "none", "snowflake", "obfs4", "meek", "custom"
 CHOICES = (NONE, SNOWFLAKE, OBFS4, MEEK, CUSTOM)
-BUILTIN = {SNOWFLAKE: "snowflake", OBFS4: "obfs4", MEEK: "meek-azure"}  # clés de pt_config.json
+# ponts intégrés choisis par leur type, pas par leur nom dans pt_config.json : le Tor
+# Project renomme ces groupes d'une version à l'autre ("meek-azure" dans Tor 14.5, autre en 16)
+BUILTIN = {SNOWFLAKE: "snowflake", OBFS4: "obfs4", MEEK: "meek_lite"}
 TRANSPORTS = ("obfs4", "webtunnel", "snowflake", "meek_lite")  # ceux que lyrebird sait faire
 GET_BRIDGES_URL = "https://bridges.torproject.org/options"
 # adresse d'un pont : 1.2.3.4:443 ou [2001:db8::1]:443
@@ -88,10 +90,12 @@ def bridge_lines(choice, custom_text=""):
         return lines
     if choice not in BUILTIN:
         return []
-    lines = pt_config().get("bridges", {}).get(BUILTIN[choice]) or []
+    groups = pt_config().get("bridges", {})
+    lines = [str(line) for group in groups.values() if isinstance(group, list) for line in group
+             if str(line).split() and _transport(str(line)) == BUILTIN[choice]]
     if not lines:
         raise BridgeError(t("bridge.builtin_missing"))
-    return [str(line) for line in lines]
+    return lines
 
 
 def transport_plugins(lines):

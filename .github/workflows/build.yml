@@ -109,6 +109,7 @@ jobs:
               return out.count("lyrebird.exe")
 
           settings = Settings()
+          print("groupes de pt_config.json :", {k: len(v) for k, v in bridges.pt_config().get("bridges", {}).items()}, flush=True)
           for choice in (bridges.SNOWFLAKE, bridges.OBFS4, bridges.MEEK, bridges.NONE):
               settings.set("tor_bridges", choice)
               network = Network(settings, TorProxy())

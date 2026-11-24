@@ -48,6 +48,16 @@ def test_builtin_bridges_come_from_the_tor_project(lyrebird, choice, key, count)
         assert plugin.split(" exec ")[1].split()[0] == os.path.join(os.curdir, EXE)
 
 
+def test_builtin_bridges_are_found_by_type_not_group_name(lyrebird):
+    # le Tor Project renomme ses groupes ("meek-azure" dans Tor 14.5) : seul le type compte
+    config = json.loads(PT_CONFIG.read_text())
+    config["bridges"] = {"meek": config["bridges"]["meek-azure"], "obfs4-2026": config["bridges"]["obfs4"],
+                         "snowflake": config["bridges"]["snowflake"]}
+    (lyrebird / "pt_config.json").write_text(json.dumps(config))
+    assert len(bridges.tor_options(bridges.MEEK)["bridges"]) == 1
+    assert len(bridges.tor_options(bridges.OBFS4)["bridges"]) == 11
+
+
 def test_snowflake_uses_the_tor_project_plugin_line(lyrebird):
     # pt_config.json : "ClientTransportPlugin snowflake exec ${pt_path}lyrebird.exe"
     if sys.platform != "win32":
