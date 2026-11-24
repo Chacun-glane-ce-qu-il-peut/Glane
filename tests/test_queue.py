@@ -202,6 +202,24 @@ def test_tor_download_gives_up_after_all_circuits(tmp_path):
     assert direct_item.error == "Video unavailable"
 
 
+def test_removed_video_is_not_retried_on_other_circuits(tmp_path):
+    from app.downloader import failure
+
+    class Removed(FakeDownloader):
+        def download(self, item, proxy, cancel_event, on_update):
+            self.started.append(proxy)
+            raise failure(Exception("ERROR: [youtube] aaaaaaaaaaa: Video unavailable. "
+                                    "This video has been removed by the uploader"))
+
+    queue = DownloadQueue(Removed(), proxy_for=lambda item: "socks5h://a:x@127.0.0.1:9050",
+                          store_path=str(tmp_path / "queue.json"), tor_attempts=3)
+    item = DownloadItem("http://x/1", "video", dict(SPEC), str(tmp_path), via="tor")
+    queue.add(item)
+    assert wait_for(lambda: item.state == ERROR)
+    assert len(queue.downloader.started) == 1  # supprimée : aucun circuit n'y changera rien
+    assert item.error.startswith("Vidéo inaccessible") and "circuits" not in item.error
+
+
 def test_old_queue_file_with_use_tor_is_still_read(tmp_path):
     import json
 
