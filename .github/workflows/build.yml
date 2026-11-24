@@ -18,8 +18,9 @@ on:
         type: boolean
         default: false
 
+# Par défaut, lecture seule : seule la publication de la release (job windows) écrit
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Tous les tests, sous Ubuntu et sous Windows (le système de la plupart des utilisateurs)
@@ -77,56 +78,12 @@ jobs:
           "$pwd\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - run: python -m pytest tests -q -rs
 
-  # TEMPORAIRE (diagnostic, à retirer avant la PR) : ffmpeg passe-t-il par Tor ?
-  diagnose-ffmpeg-tor:
-    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-      - name: Install dependencies and fetch ffmpeg and Tor
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          pip install --require-hashes -r requirements-lock.txt
-          python fetch_binaries.py --require-signature
-      - name: Ask check.torproject.org through ffmpeg
-        env:
-          GLANE_DATA_DIR: ${{ runner.temp }}\glane-data
-        run: |
-          @'
-          import os, subprocess
-          from app import paths
-          from app.network import Network
-          from app.settings import Settings
-          from app.tor_proxy import TorProxy
-
-          network = Network(Settings(), TorProxy())
-          print("Tor connecté, sortie :", network.connect(), "| tunnel HTTP :", network.tor.http_tunnel_url, flush=True)
-          ffmpeg = paths.find_ffmpeg()
-
-          def ask(label, args, env=None):
-              # -f u8 : ffmpeg rend tel quel ce qu'il reçoit (ici la réponse JSON du Tor Project)
-              result = subprocess.run([ffmpeg, "-v", "error", *args, "-f", "u8", "-ar", "8000", "-ac", "1",
-                                       "-i", "https://check.torproject.org/api/ip", "-c", "copy", "-f", "u8", "-"],
-                                      capture_output=True, env=env, timeout=120)
-              print(f"{label} : code {result.returncode} -> {result.stdout.decode(errors='replace').strip()}"
-                    f" {result.stderr.decode(errors='replace').strip()[:160]}", flush=True)
-
-          circuit = network.tor.new_circuit_url()
-          ask("AVANT (adresse SOCKS de Tor en variable, comme yt-dlp)", [], dict(os.environ, HTTP_PROXY=circuit, http_proxy=circuit))
-          ask("APRÈS (tunnel HTTP de Tor)", ["-http_proxy", network.ffmpeg_proxy(circuit)])
-          ask("IMPASSE (proxy SOCKS perso)", ["-http_proxy", "http://127.0.0.1:9"])
-          network.disconnect()
-          '@ | python -
-
   windows:
     needs: tests
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: write       # créer le tag et publier la release
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
