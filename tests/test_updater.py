@@ -325,6 +325,11 @@ def test_ready_update_is_installed_on_closing(settings, monkeypatch, tmp_path):
             pass
 
     class Network:
+        active = None  # pas de Tor : mises à jour en direct
+
+        def current(self):
+            return None
+
         def disconnect(self):
             pass
 
