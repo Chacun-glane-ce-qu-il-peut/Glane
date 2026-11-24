@@ -7,7 +7,7 @@
 import logging
 from urllib.parse import urlsplit
 
-from app import net
+from app import bridges, net
 from app.downloader import DownloadFailed
 from app.i18n import t
 
@@ -67,6 +67,7 @@ class Network:
         self.active = None      # TOR / PROXY quand l'interrupteur est activé et la connexion vérifiée
         self.proxy_url = None   # adresse du proxy vérifiée à la connexion
         self.exit_ip = None
+        self.bridge = None      # pont Tor en service (voir app/bridges.py), None : connexion directe à Tor
 
     # ------------------------------------------------------------------ état
     @property
@@ -94,10 +95,13 @@ class Network:
 
         self.disconnect()
         if self.mode == TOR:
+            choice = self.settings.get("tor_bridges")
             try:
-                self.tor.start(on_progress=on_progress)
-            except TorError as e:
+                options = bridges.tor_options(choice, self.settings.get("tor_custom_bridges"))
+                self.tor.start(on_progress=on_progress, bridges=options)
+            except (TorError, bridges.BridgeError) as e:
                 raise NetworkError(str(e)) from e
+            self.bridge = choice if options else None
             if on_progress:
                 on_progress(None)  # étape suivante : vérification
             self.exit_ip = self.tor.test_tor_connexion()
@@ -124,6 +128,7 @@ class Network:
         self.active = None
         self.proxy_url = None
         self.exit_ip = None
+        self.bridge = None
         self.tor.stop()
 
     # ------------------------------------------------------------- les proxys

@@ -14,7 +14,12 @@ from app.i18n import t
 log = logging.getLogger(__name__)
 
 DEFAULT_PORT = 9050
-BOOTSTRAP_TIMEOUT = 120  # secondes
+BOOTSTRAP_TIMEOUT = 120         # secondes
+BOOTSTRAP_TIMEOUT_BRIDGES = 300  # par un pont (Snowflake surtout), la connexion est plus lente
+# Sans pont, Tor qui reste coincé tout au début (≤ 10 % : il n'atteint aucun relais) pendant
+# une minute est très probablement bloqué sur ce réseau : on le dit tôt, en conseillant un pont.
+STALLED_PERCENT = 10
+STALLED_SECONDS = 60
 
 
 class TorError(Exception):
@@ -56,10 +61,12 @@ class TorProxy:
         return paths.find_tor() is not None
 
     # ------------------------------------------------------------- démarrage
-    def start(self, on_progress=None):
+    def start(self, on_progress=None, bridges=None):
         """
         Lance Tor en tant que processus externe et attend qu'il soit connecté
-        au réseau. `on_progress(pourcentage)` suit l'avancement. Lève TorError.
+        au réseau. `on_progress(pourcentage)` suit l'avancement. `bridges` : options
+        des ponts (voir bridges.tor_options), None pour une connexion directe à Tor.
+        Lève TorError.
         """
         with self._lock:
             if self.running:
@@ -73,29 +80,43 @@ class TorProxy:
             data_dir.mkdir(parents=True, exist_ok=True)
             cmd = [tor_path, "--SocksPort", f"127.0.0.1:{port}", "--DataDirectory", str(data_dir),
                    "--Log", "notice stdout"]
+            if bridges:
+                cmd += ["--UseBridges", "1"]
+                for plugin in bridges["plugins"]:
+                    cmd += ["--ClientTransportPlugin", plugin]
+                for line in bridges["bridges"]:
+                    cmd += ["--Bridge", line]
             flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0  # pas de console
             try:
+                # avec des ponts, tor lance lyrebird par un chemin relatif à son dossier
                 process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                           errors="replace", creationflags=flags)
+                                           errors="replace", creationflags=flags,
+                                           cwd=(bridges or {}).get("cwd") or None)
             except OSError as e:
                 raise TorError(t("tor.failed", v=e)) from e
 
             bootstrapped = threading.Event()
             last_lines = []
+            progress = {"percent": 0}
             # Tor écrit en continu : on lit sa sortie dans un thread pendant toute sa
             # vie, sinon le tube se remplit et Tor se bloque.
             threading.Thread(target=self._read_output, daemon=True, name="tor-output",
-                             args=(process, bootstrapped, last_lines, on_progress)).start()
+                             args=(process, bootstrapped, last_lines, on_progress, progress)).start()
 
-            deadline = time.time() + BOOTSTRAP_TIMEOUT
+            started = time.time()
+            deadline = started + (BOOTSTRAP_TIMEOUT_BRIDGES if bridges else BOOTSTRAP_TIMEOUT)
             while not bootstrapped.wait(0.2):
                 if process.poll() is not None:
                     detail = last_lines[-1] if last_lines else f"exit code {process.returncode}"
                     raise TorError(t("tor.failed", v=detail))
-                if time.time() > deadline:
+                stalled = (not bridges and progress["percent"] <= STALLED_PERCENT
+                           and time.time() - started > STALLED_SECONDS)
+                if stalled or time.time() > deadline:
                     self._terminate(process)
-                    raise TorError(t("tor.timeout"))
+                    log.info("Tor ne se connecte pas (%s %%) : %s", progress["percent"], last_lines[-1:])
+                    # Tor bloqué sur ce réseau ? Un pont peut aider (ou un autre pont)
+                    raise TorError(t("tor.timeout_bridge" if bridges else "tor.timeout"))
 
             self.tor_process = process
             self.port = port
@@ -103,7 +124,7 @@ class TorProxy:
             log.info("Tor démarré (PID %s, port %s)", process.pid, port)
             return self.proxy_url
 
-    def _read_output(self, process, bootstrapped, last_lines, on_progress):
+    def _read_output(self, process, bootstrapped, last_lines, on_progress, progress):
         for line in process.stdout:
             line = line.strip()
             if not line:
@@ -112,6 +133,7 @@ class TorProxy:
             del last_lines[:-5]
             match = re.search(r"Bootstrapped (\d+)%", line)
             if match:
+                progress["percent"] = int(match.group(1))
                 if on_progress:
                     on_progress(int(match.group(1)))
                 if match.group(1) == "100":

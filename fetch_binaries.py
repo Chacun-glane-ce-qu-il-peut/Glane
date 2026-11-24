@@ -5,8 +5,9 @@
 #   - Deno : runtime JavaScript exigé par yt-dlp pour YouTube
 #     (https://github.com/denoland/deno)
 #   - Tor : connexion anonyme ("Tor Expert Bundle", dernière version publiée par
-#     le Tor Project : https://www.torproject.org/download/tor/). En plus de son
-#     empreinte, sa signature GPG est vérifiée (gpgv : livré avec Git pour Windows)
+#     le Tor Project : https://www.torproject.org/download/tor/), avec lyrebird et
+#     pt_config.json pour les ponts (voir app/bridges.py). En plus de son empreinte,
+#     sa signature GPG est vérifiée (gpgv : livré avec Git pour Windows)
 #
 #   python fetch_binaries.py                      (signature de Tor vérifiée si gpgv est là)
 #   python fetch_binaries.py --require-signature  (gpgv obligatoire : utilisé par le workflow)
@@ -227,12 +228,17 @@ def wanted_deno(path):
     return path if path.rpartition("/")[2].lower() in ("deno.exe", "deno") else None
 
 
+TOR_FILES = ("tor.exe", "lyrebird.exe", "pt_config.json")
+
+
 def wanted_tor(path):
     folder, _, name = path.rpartition("/")
     if name.lower() == "tor.exe" and "pluggable_transports" not in folder:
         return "tor.exe"  # autonome : pas de DLL à côté
-    if name == "tor.txt" and folder.endswith("docs"):
-        return "tor-LICENSE.txt"
+    if folder.endswith("pluggable_transports") and name.lower() in ("lyrebird.exe", "pt_config.json"):
+        return name.lower()  # ponts : déguisement du trafic, ponts intégrés du Tor Project
+    if folder.endswith("docs") and name in ("tor.txt", "lyrebird.txt"):
+        return name.replace(".txt", "-LICENSE.txt")
     return None
 
 
@@ -257,8 +263,9 @@ def fetch_tor(bin_dir, require_signature=False):
     data = check_sha256(http_get(base + name), expected, name)
     check_tor_signature(data, base + name, require_signature)
     files = extract(data, wanted_tor, bin_dir)
-    if "tor.exe" not in files:
-        raise FetchError(f"tor.exe absent de {name}")
+    missing = [file for file in TOR_FILES if file not in files]
+    if missing:
+        raise FetchError(f"{', '.join(missing)} absent(s) de {name}")
     print(f"  {version} : {', '.join(files)}")
     return files
 
@@ -276,7 +283,7 @@ def fetch(bin_dir=BIN_DIR, require_signature=False):
         print(f"  {release.get('tag_name')} : {', '.join(files)}")
         results[name] = files
     results["tor"] = fetch_tor(bin_dir, require_signature)
-    for required in ("ffmpeg.exe", "ffprobe.exe", "deno.exe", "tor.exe"):
+    for required in ("ffmpeg.exe", "ffprobe.exe", "deno.exe", *TOR_FILES):
         if not os.path.isfile(os.path.join(bin_dir, required)):
             raise FetchError(f"{required} manquant après extraction")
     return results

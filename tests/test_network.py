@@ -14,13 +14,15 @@ class FakeTor:
         self.running = False
         self.port = 9050
         self.count = 0
+        self.bridges = None  # options des ponts reçues au dernier démarrage
 
     @property
     def proxy_url(self):
         return "socks5h://127.0.0.1:9050" if self.running else None
 
-    def start(self, on_progress=None):
+    def start(self, on_progress=None, bridges=None):
         self.running = True
+        self.bridges = bridges
 
     def stop(self):
         self.running = False

@@ -39,8 +39,16 @@ par le réseau Tor.
 - **Connexion anonyme** : par défaut, l'interrupteur démarre Tor en tâche de fond, affiche la
   progression de la connexion puis l'adresse IP de sortie. Tout passe alors par Tor (recherche,
   miniatures, téléchargements, DNS). Comme YouTube refuse certaines sorties Tor, chaque essai passe
-  par un nouveau circuit, jusqu'à 12 avant d'abandonner.
-  Dans les réglages (onglet Connexion), on peut choisir **Mon proxy / VPN** à la place : il suffit
+  par un nouveau circuit, jusqu'à 12 avant d'abandonner (mais pas pour un lien faux ou une vidéo
+  qui n'existe pas : Glane le reconnaît et s'arrête tout de suite).
+- **Ponts Tor** : là où Tor est bloqué (certains pays, réseaux d'école ou d'entreprise), ou pour
+  cacher à son fournisseur d'accès qu'on utilise Tor, Réglages → Connexion → « Pont Tor » :
+  **Snowflake** (passe par des volontaires, comme un appel vidéo : rien à configurer), **obfs4** ou
+  **meek** (ponts publics du Tor Project, livrés avec Tor et mis à jour à chaque release), ou
+  **Mes ponts** (ponts privés obtenus sur [bridges.torproject.org](https://bridges.torproject.org/options),
+  à coller). Un pont ne change que l'entrée dans le réseau Tor : il est plus lent, et les sites
+  voient toujours une sortie Tor. Si Tor n'arrive pas à se connecter, Glane propose d'essayer un pont.
+- **Proxy / VPN** : dans les réglages (onglet Connexion), on peut choisir **Mon proxy / VPN** à la place de Tor : il suffit
   de coller l'adresse SOCKS5 ou HTTP fournie par son service VPN ou son serveur
   (`serveur:1080`, `socks5://utilisateur:motdepasse@serveur:1080`…) et de la tester. L'interrupteur
   s'appelle alors « Proxy ». Dans les deux cas, un téléchargement demandé via Tor ou le proxy ne
@@ -93,6 +101,7 @@ Sous Windows, `python fetch_binaries.py` télécharge ffmpeg, Deno et Tor dans `
 | **ffmpeg** (+ ffprobe) | Fusion audio + vidéo, conversions, réencodage. Sans lui, seul le fichier « Original » est proposé. Builds conseillés : [yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds) |
 | **Deno** (ou Node) | Runtime JavaScript dont yt-dlp a besoin pour YouTube ([détails](https://github.com/yt-dlp/yt-dlp/wiki/EJS)) |
 | **Tor**          | Connexion anonyme. Sous Windows : `bin/tor.exe` ([Tor Expert Bundle](https://www.torproject.org/download/tor/)). Ailleurs : `tor` installé sur le système |
+| **lyrebird**     | Ponts Tor (obfs4, Snowflake, meek, WebTunnel). Sous Windows : `bin/lyrebird.exe` et les ponts intégrés `bin/pt_config.json`, du même Tor Expert Bundle. Ailleurs : paquet `lyrebird` (ponts intégrés indisponibles, « Mes ponts » fonctionne) |
 
 La fenêtre des réglages indique lesquels ont été trouvés.
 
@@ -163,6 +172,7 @@ HTTP local : ils vérifient fusion, conversions, pause / reprise et coupures ré
 | `app/formatter.py`     | Mise en forme des infos et arbre des options (anytree)                      |
 | `app/queue_manager.py` | File d'attente : enchaînement, pause, reprise, sauvegarde                   |
 | `app/tor_proxy.py`     | Démarrage / arrêt de Tor                                                    |
+| `app/bridges.py`       | Ponts Tor : ponts intégrés, ponts collés, options de lyrebird               |
 | `app/updater.py`       | Mises à jour de l'appli (via l'installeur) et de yt-dlp                     |
 | `app/single_instance.py` | Une seule fenêtre : relancer Glane ramène celle déjà ouverte              |
 | `installer/glane.iss`  | Installeur Windows (Inno Setup) : installation et mises à jour              |
@@ -195,8 +205,14 @@ downloading videos and music, with the ability to anonymize connections through 
   files are never overwritten.
 - **Anonymous connection**: by default the switch starts Tor in the background and shows the exit
   IP. Everything then goes through Tor (search, thumbnails, downloads, DNS); each attempt uses a new
-  circuit, up to 12, since YouTube refuses some Tor exits. In the settings (Connection tab), users
-  can pick **My proxy / VPN** instead and paste the SOCKS5 or HTTP address given by their VPN
+  circuit, up to 12, since YouTube refuses some Tor exits (but not for a wrong link or a video that
+  does not exist: Glane recognises it and stops at once). **Tor bridges** (Settings → Connection),
+  where Tor is blocked or to hide Tor use from one's provider: **Snowflake** (volunteers, like a
+  video call, nothing to set up), built-in **obfs4** or **meek** bridges (from the Tor Project,
+  updated with each release), or **My bridges** (private bridges from
+  [bridges.torproject.org](https://bridges.torproject.org/options)). A bridge only changes the entry
+  into Tor: it is slower, and sites still see a Tor exit. In the settings (Connection tab), users
+  can also pick **My proxy / VPN** instead and paste the SOCKS5 or HTTP address given by their VPN
   service or server. A download requested through Tor or the proxy never falls back to a direct
   connection.
 - **Automatic updates**: the app checks GitHub releases at startup. When installed with

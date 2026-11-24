@@ -161,7 +161,32 @@ STRINGS = {
     "tor.missing": ("Tor est introuvable. Installe Tor ou place tor dans le dossier bin/.",
                     "Tor not found. Install Tor or put tor in the bin/ folder."),
     "tor.failed": ("Tor n'a pas pu démarrer : {v}", "Tor could not start: {v}"),
-    "tor.timeout": ("Tor met trop de temps à se connecter.", "Tor is taking too long to connect."),
+    "tor.timeout": ("Tor met trop de temps à se connecter. Si Tor est bloqué sur ce réseau (ou dans ce pays), "
+                    "essaie un pont : Réglages → Connexion.",
+                    "Tor is taking too long to connect. If Tor is blocked on this network (or in this country), "
+                    "try a bridge: Settings → Connection."),
+    "tor.timeout_bridge": ("Tor n'arrive pas à se connecter par ce pont. Essaie un autre pont : Réglages → Connexion.",
+                           "Tor cannot connect through this bridge. Try another bridge: Settings → Connection."),
+    "tor.via_bridge": (" · pont {v}", " · bridge {v}"),
+
+    # --- ponts Tor ---
+    "bridge.none": ("Aucun", "None"),
+    "bridge.snowflake": ("Snowflake", "Snowflake"),
+    "bridge.obfs4": ("obfs4", "obfs4"),
+    "bridge.meek": ("meek", "meek"),
+    "bridge.custom": ("Mes ponts", "My bridges"),
+    "bridge.unknown_transport": ("Type de pont inconnu : {v} (Glane sait utiliser obfs4, WebTunnel, Snowflake et meek).",
+                                 "Unknown bridge type: {v} (Glane can use obfs4, WebTunnel, Snowflake and meek)."),
+    "bridge.invalid": ("Cette ligne ne ressemble pas à un pont : {v}", "This line does not look like a bridge: {v}"),
+    "bridge.custom_empty": ("Aucun pont saisi : colle les lignes obtenues sur bridges.torproject.org "
+                            "(Réglages → Connexion).",
+                            "No bridge entered: paste the lines from bridges.torproject.org (Settings → Connection)."),
+    "bridge.builtin_missing": ("Ponts intégrés introuvables (pt_config.json absent) : choisis « Mes ponts ».",
+                               "Built-in bridges not found (no pt_config.json): choose “My bridges”."),
+    "bridge.lyrebird_missing": ("lyrebird est introuvable : impossible d'utiliser ce pont. Il est livré avec "
+                                "Glane pour Windows ; ailleurs, installe le paquet lyrebird.",
+                                "lyrebird cannot be found: this bridge cannot be used. It comes with Glane for "
+                                "Windows; elsewhere, install the lyrebird package."),
     "tor.stopped": ("Tor s'est arrêté de façon inattendue.", "Tor stopped unexpectedly."),
 
     # --- proxy de l'utilisateur ---
@@ -200,6 +225,29 @@ STRINGS = {
     "set.anon.proxy": ("Mon proxy / VPN", "My proxy / VPN"),
     "set.anon.tor_hint": ("Rien à configurer : Tor démarre quand tu actives l'interrupteur de la fenêtre principale.",
                           "Nothing to set up: Tor starts when you turn on the switch in the main window."),
+    "set.bridge": ("Pont Tor", "Tor bridge"),
+    "set.bridge.hint.none": ("Connexion directe au réseau Tor, la plus rapide. Choisis un pont seulement si Tor "
+                             "est bloqué sur ton réseau ou dans ton pays, ou pour cacher à ton fournisseur "
+                             "d'accès que tu utilises Tor.",
+                             "Direct connection to the Tor network, the fastest. Choose a bridge only if Tor is "
+                             "blocked on your network or in your country, or to hide from your provider that "
+                             "you use Tor."),
+    "set.bridge.hint.snowflake": ("Passe par des volontaires, comme un appel vidéo : rien à configurer, très "
+                                  "difficile à bloquer, mais plus lent.",
+                                  "Goes through volunteers, like a video call: nothing to set up, very hard to "
+                                  "block, but slower."),
+    "set.bridge.hint.obfs4": ("Ponts publics du Tor Project, au trafic méconnaissable. S'ils sont bloqués chez "
+                              "toi, demande des ponts privés (« Mes ponts »).",
+                              "Public bridges from the Tor Project, with unrecognisable traffic. If they are "
+                              "blocked where you are, get private bridges (“My bridges”)."),
+    "set.bridge.hint.meek": ("Passe par un grand réseau de diffusion : marche presque partout, mais très lent.",
+                             "Goes through a large content delivery network: works almost everywhere, but very slow."),
+    "set.bridge.hint.custom": ("Colle les ponts obtenus sur bridges.torproject.org, un par ligne (obfs4 ou "
+                               "WebTunnel). Des ponts privés sont plus difficiles à bloquer que les ponts publics.",
+                               "Paste the bridges from bridges.torproject.org, one per line (obfs4 or WebTunnel). "
+                               "Private bridges are harder to block than public ones."),
+    "set.bridge.get": ("Obtenir des ponts", "Get bridges"),
+    "set.bridge.count": ("{n} pont(s) reconnu(s)", "{n} bridge(s) recognised"),
     "set.anon.changed": ("Connexion modifiée : réactive l'interrupteur pour te connecter.",
                          "Connection changed: turn the switch back on to connect."),
     "set.proxy.placeholder": ("serveur:1080 ou socks5://utilisateur:motdepasse@serveur:1080",

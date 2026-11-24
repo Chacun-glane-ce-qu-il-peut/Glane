@@ -260,13 +260,13 @@ class DownloadQueue:
             item.state = PAUSED
         except DownloadFailed as e:
             removed = item.request == "remove"
+            item.error = str(e)  # le message d'abord : l'interface lit l'état depuis un autre thread
             item.state = ERROR
-            item.error = str(e)
         except Exception as e:  # bug inattendu : on l'affiche au lieu de bloquer la file
             log.exception("Erreur inattendue pendant le téléchargement de %s", item.url)
             removed = item.request == "remove"
-            item.state = ERROR
             item.error = t("err.unknown", v=e)
+            item.state = ERROR
         finally:
             with self._lock:
                 item.phase = item.step = ""
