@@ -78,6 +78,74 @@ jobs:
           "$pwd\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - run: python -m pytest tests -q -rs
 
+  # TEMPORAIRE (diagnostic, à retirer) : droits de publication, et mises à jour via Tor
+  diagnose-notes:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Generate release notes without publishing (same rights as the windows job)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST repos/${{ github.repository }}/releases/generate-notes -f tag_name=v0.0.0-diagnostic \
+            -f target_commitish=${{ github.sha }} --jq '.name' && echo "NOTES OK (contents: write)" || echo "NOTES REFUSÉES (contents: write)"
+
+  diagnose-notes-pr:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Generate release notes without publishing (with pull-requests read)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST repos/${{ github.repository }}/releases/generate-notes -f tag_name=v0.0.0-diagnostic \
+            -f target_commitish=${{ github.sha }} --jq '.name' && echo "NOTES OK (+ pull-requests: read)" || echo "NOTES REFUSÉES (+ pull-requests: read)"
+
+  diagnose-updates-tor:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install Tor and dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends tor
+          pip install --require-hashes -r requirements-lock.txt
+      - name: Ask GitHub and PyPI through several Tor circuits
+        env:
+          GLANE_DATA_DIR: /tmp/glane-data
+        run: |
+          python - <<'PY'
+          from yt_dlp import YoutubeDL
+          from yt_dlp.networking import Request
+          from app.tor_proxy import TorProxy
+
+          tor = TorProxy()
+          tor.start()
+          urls = ["https://api.github.com/repos/Chacun-glane-ce-qu-il-peut/Glane/releases/latest",
+                  "https://pypi.org/pypi/yt-dlp/json"]
+          for attempt in range(1, 9):
+              proxy = tor.new_circuit_url()
+              exit_ip = tor.test_tor_connexion(proxy)
+              for url in urls:
+                  try:
+                      with YoutubeDL({"quiet": True, "proxy": proxy, "socket_timeout": 20}) as ydl:
+                          response = ydl.urlopen(Request(url, headers={"Accept": "application/vnd.github+json"}))
+                          result = f"{response.status} restantes={response.headers.get('X-RateLimit-Remaining')}"
+                  except Exception as e:
+                      result = str(e)[:160]
+                  print(f"circuit {attempt} sortie {exit_ip} {url.split('/')[2]}: {result}", flush=True)
+          tor.stop()
+          PY
+
   windows:
     needs: tests
     runs-on: windows-latest
