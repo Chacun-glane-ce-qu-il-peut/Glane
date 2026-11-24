@@ -1,4 +1,11 @@
-# Dépendances de Glane
+# Dépendances de Glane (pour développer : pip install -r requirements.txt)
+#
+# Les builds et les releases utilisent requirements-lock.txt : versions exactes et
+# empreintes vérifiées, pour qu'une nouvelle version d'une bibliothèque ne casse pas
+# une release sans prévenir. Après avoir modifié ce fichier, ou pour passer aux
+# dernières versions, régénérer le lock (puis vérifier que le workflow passe) :
+#   uv pip compile requirements.txt --universal --python-version 3.13 --generate-hashes -o requirements-lock.txt
+# yt-dlp n'est pas figé dans les builds : l'appli le met de toute façon à jour toute seule.
 # "default" ajoute les composants recommandés par yt-dlp lui-même
 # (yt-dlp-ejs pour YouTube, mutagen pour les pochettes, requests, ...).
 yt-dlp[default]

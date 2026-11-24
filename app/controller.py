@@ -5,7 +5,7 @@ import threading
 import webbrowser
 
 from app import paths, updater
-from app.downloader import DownloadFailed
+from app.downloader import PERMANENT_ERRORS, DownloadFailed, explain
 from app.i18n import t
 from app.net import NetError
 from app.network import TOR, Network, NetworkError, describe_proxy, normalize_proxy
@@ -66,9 +66,11 @@ class Controller:
         """
         Infos de la vidéo. Via Tor, beaucoup de sites refusent certaines adresses de
         sortie ("Video unavailable", "Sign in to confirm...") : on réessaie alors par
-        d'autres circuits avant d'abandonner. Renvoie (infos, via, proxy).
+        d'autres circuits avant d'abandonner. Mais pas pour un lien faux : inutile de
+        faire attendre 12 essais (voir _give_up). Renvoie (infos, via, proxy).
         """
         via, routes = self.network.search_routes()
+        doubts = {}  # vérifications déjà faites pendant cette recherche
         for attempt, route in enumerate(routes, 1):
             self._check_cancel(token)
             proxy = route()
@@ -78,11 +80,38 @@ class Controller:
                 return self.downloader.get_infos(url, proxy, playlist), via, proxy
             except DownloadFailed as e:
                 self._check_cancel(token)
+                reason = self._give_up(e, via, proxy, doubts)
+                if reason:
+                    raise DownloadFailed(reason) from e
                 if attempt == len(routes):
                     if via == TOR:
                         raise DownloadFailed(t("err.tor_blocked", v=e, n=len(routes))) from e
                     raise
                 self.gui.call(self.gui.set_search_text, t("search.tor_retry", i=attempt + 1, n=len(routes)), token)
+
+    def _give_up(self, error, via, proxy, doubts):
+        """
+        Message à afficher tout de suite si un autre circuit Tor ne changera rien (lien
+        faux, vidéo inexistante ou privée...), sinon None : on essaie le circuit suivant.
+        """
+        kind = getattr(error, "kind", None)
+        if kind in PERMANENT_ERRORS:
+            return explain(error)
+        if kind == "youtube_unavailable" and "youtube" not in doubts:
+            # « Video unavailable » : vidéo inexistante, ou sortie Tor refusée. On demande à
+            # YouTube, par un autre circuit (ou la même connexion hors Tor), si elle existe.
+            check_proxy = self.network.tor.new_circuit_url() if via == TOR else proxy
+            doubts["youtube"] = self.downloader.youtube_video_exists(error.video_id, check_proxy)
+            if doubts["youtube"] is False:
+                return t("err.not_found")
+        if kind in ("unreachable", "unsupported"):
+            # site introuvable (faute de frappe... ou sortie Tor en panne), page sans vidéo
+            # (lien faux... ou page anti-robots montrée à cette sortie) : deux circuits
+            # différents qui donnent la même réponse, c'est le lien.
+            doubts[kind] = doubts.get(kind, 0) + 1
+            if via != TOR or doubts[kind] >= 2:
+                return explain(error)
+        return None
 
     def _search(self, url, playlist, token):
         try:

@@ -128,6 +128,14 @@ STRINGS = {
                         "{v} — tried {n} Tor circuits: this site probably blocks Tor exits."),
     "search.tor_retry": ("Nouvel essai par un autre circuit Tor ({i}/{n})…",
                          "Retrying through another Tor circuit ({i}/{n})…"),
+    "err.bad_link": ("Ce lien ne mène à aucune vidéo : vérifie qu'il est complet et qu'il pointe bien "
+                     "vers une vidéo ou une playlist.",
+                     "This link does not lead to any video: check that it is complete and points to a "
+                     "video or a playlist."),
+    "err.not_found": ("Cette vidéo (ou cette page) n'existe pas ou plus : vérifie le lien.",
+                      "This video (or page) does not exist or no longer exists: check the link."),
+    "err.unavailable": ("Vidéo inaccessible : {v}", "Video not accessible: {v}"),
+    "err.unreachable": ("Site introuvable : vérifie l'adresse du lien.", "Site not found: check the link's address."),
     "err.proxy_off": ("Ton proxy n'est pas connecté. Active-le puis réessaie (ce téléchargement a été demandé via le proxy).",
                       "Your proxy is not connected. Enable it and retry (this download was requested through the proxy)."),
     "err.ffmpeg": ("ffmpeg est introuvable : impossible de fusionner ou convertir.",

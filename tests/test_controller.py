@@ -73,3 +73,84 @@ def test_new_search_replaces_the_previous_one(settings):
     controller.cancel_search()
     time.sleep(0.2)
     assert downloader.attempts <= 6
+
+
+# ------------------------------------------------- lien faux ou sortie Tor refusée
+class FailingDownloader:
+    """Chaque recherche échoue avec la même erreur ; `exists` : réponse de YouTube (oEmbed)."""
+
+    def __init__(self, error, exists=None):
+        self.error = error
+        self.exists = exists
+        self.attempts = 0
+        self.checks = []
+
+    def get_infos(self, url, proxy, playlist):
+        self.attempts += 1
+        raise self.error
+
+    def youtube_video_exists(self, video_id, proxy):
+        self.checks.append((video_id, proxy))
+        return self.exists
+
+
+def search(settings, error, exists=None):
+    """Recherche via Tor qui échoue avec `error` : (essais, vérifications YouTube, message affiché)."""
+    from app.downloader import failure
+
+    network = Network(settings, FakeTor())
+    network.connect()
+    downloader = FailingDownloader(failure(Exception(error)), exists)
+    gui = FakeGui()
+    controller = Controller(gui, downloader, None, network, None, settings, None)
+    done = threading.Event()
+    controller._search = (lambda search: lambda *args: (search(*args), done.set()))(controller._search)
+    controller.event_on_click_search("http://x/lien", False, token=1)
+    assert done.wait(5)
+    message = [args for name, args in gui.calls if name == "search_done"][0][3]
+    return downloader.attempts, downloader.checks, message
+
+
+def test_wrong_link_stops_at_once(settings):
+    attempts, checks, message = search(settings, "ERROR: [generic] 'lien' is not a valid URL")
+    assert attempts == 1                                  # pas 12 circuits pour rien
+    assert "ne mène à aucune vidéo" in message and "circuits" not in message
+
+
+def test_page_without_video_is_confirmed_by_a_second_circuit(settings):
+    # « Unsupported URL » : lien faux, ou page anti-robots montrée à cette sortie Tor
+    attempts, checks, message = search(settings, "ERROR: Unsupported URL: http://x/lien")
+    assert attempts == 2
+    assert "ne mène à aucune vidéo" in message
+
+
+def test_youtube_video_that_does_not_exist(settings):
+    attempts, checks, message = search(settings, "ERROR: [youtube] aaaaaaaaaaa: Video unavailable", exists=False)
+    assert attempts == 1
+    assert "n'existe pas" in message
+    assert checks == [("aaaaaaaaaaa", "socks5h://c2:x@127.0.0.1:9050")]  # demandé par un autre circuit Tor
+
+
+def test_youtube_refusing_the_tor_exit_is_retried(settings):
+    attempts, checks, message = search(settings, "ERROR: [youtube] aaaaaaaaaaa: Video unavailable", exists=True)
+    assert attempts == 12                                 # la vidéo existe : c'est la sortie Tor
+    assert len(checks) == 1                               # une seule vérification
+    assert "12 circuits" in message
+
+
+def test_youtube_check_without_answer_keeps_retrying(settings):
+    attempts, checks, message = search(settings, "ERROR: [youtube] aaaaaaaaaaa: Video unavailable", exists=None)
+    assert attempts == 12
+
+
+def test_unknown_site_is_confirmed_by_a_second_circuit(settings):
+    attempts, checks, message = search(
+        settings, "ERROR: [generic] lien: Unable to download webpage: Failed to resolve 'exmaple.org'")
+    assert attempts == 2
+    assert "Site introuvable" in message
+
+
+def test_private_video_stops_at_once(settings):
+    attempts, checks, message = search(settings, "ERROR: [youtube] aaaaaaaaaaa: Private video. Sign in if...")
+    assert attempts == 1
+    assert message.startswith("Vidéo inaccessible : [youtube] aaaaaaaaaaa: Private video")

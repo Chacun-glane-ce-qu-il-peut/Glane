@@ -110,7 +110,8 @@ python build.py --installer
 a besoin : **ffmpeg** et **ffprobe** ([yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds)),
 **Deno** ([denoland/deno](https://github.com/denoland/deno)) et **Tor**
 ([Tor Expert Bundle](https://www.torproject.org/download/tor/)), en vérifiant l'empreinte SHA-256
-publiée avec chacun. `build.py` crée ensuite `dist/Glane/` avec PyInstaller et copie `bin/` à
+publiée avec chacun, et pour Tor sa signature GPG par le Tor Project (avec `gpgv`, livré avec Git
+pour Windows ; `--require-signature` la rend obligatoire, ce que fait le workflow). `build.py` crée ensuite `dist/Glane/` avec PyInstaller et copie `bin/` à
 côté de l'exécutable : l'utilisateur final n'a rien à installer. Avec `--installer`, il construit
 aussi `dist/Glane-setup.exe` avec [Inno Setup 6](https://jrsoftware.org/isinfo.php) (script :
 `installer/glane.iss`). Sans `--installer`, `--onefile` donne un fichier unique, plus lent à
@@ -134,6 +135,12 @@ fonctionne et que la désinstallation nettoie. Pour publier une version :
    est refusé.)
 
 Les appli déjà installées la détectent au démarrage suivant et se mettent à jour.
+
+Le workflow installe les bibliothèques Python depuis `requirements-lock.txt` (versions exactes,
+empreintes vérifiées) : une nouvelle version de PyInstaller, customtkinter ou Pillow ne peut
+pas casser une release sans prévenir. Seul yt-dlp suit la dernière version, puisque l'appli le
+met de toute façon à jour toute seule. Pour passer aux dernières versions des bibliothèques,
+régénérer ce fichier (commande en tête de `requirements.txt`) et vérifier que le workflow passe.
 
 ### Tests
 

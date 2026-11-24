@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 
-from app.downloader import Cancelled, DownloadFailed, remove_temp_dir
+from app.downloader import PERMANENT_ERRORS, Cancelled, DownloadFailed, explain, remove_temp_dir
 from app.i18n import t
 
 log = logging.getLogger(__name__)
@@ -235,6 +235,8 @@ class DownloadQueue:
             except DownloadFailed as e:
                 if item.cancel_event.is_set():
                     raise Cancelled() from None
+                if getattr(e, "kind", None) in PERMANENT_ERRORS:
+                    raise DownloadFailed(explain(e)) from e  # vidéo supprimée, privée... : inutile d'insister
                 if attempt == attempts:
                     if attempts > 1:
                         raise DownloadFailed(t("err.tor_blocked", v=e, n=attempts)) from e

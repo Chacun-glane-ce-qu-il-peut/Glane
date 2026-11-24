@@ -17,7 +17,7 @@ def probe(path):
     """(conteneur, [codecs]) du fichier, lus avec ffprobe."""
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name:format=format_name:format_tags=title",
-         "-of", "json", path], capture_output=True, text=True, check=True)
+         "-of", "json", path], capture_output=True, text=True, encoding="utf-8", check=True)  # Windows : pas cp1252
     data = json.loads(result.stdout)
     return data["format"], [stream["codec_name"] for stream in data["streams"]]
 

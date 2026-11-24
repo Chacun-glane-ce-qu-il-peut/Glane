@@ -1,14 +1,22 @@
 # Tests de l'instance unique : relancer Glane ramène la fenêtre déjà ouverte
 import json
 import socket
-import sys
 import threading
+import uuid
 
-import pytest
+import app.single_instance
 
-from app.single_instance import SingleInstance
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="verrou par fichier (Windows : mutex)")
+_MUTEXES = {}
+
+
+def SingleInstance(data_dir):
+    """
+    Instance de test. Sous Windows, le mutex est propre au dossier du test (et partagé
+    par les instances d'un même test) : un vrai Glane ouvert ne gêne pas les tests.
+    """
+    name = _MUTEXES.setdefault(str(data_dir), f"Glane-test-{uuid.uuid4().hex}")
+    return app.single_instance.SingleInstance(data_dir, mutex_name=name)
 
 
 def test_second_launch_shows_the_first_window(tmp_path):

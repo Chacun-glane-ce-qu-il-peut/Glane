@@ -5,9 +5,11 @@
 #   - Deno : runtime JavaScript exigé par yt-dlp pour YouTube
 #     (https://github.com/denoland/deno)
 #   - Tor : connexion anonyme ("Tor Expert Bundle", dernière version publiée par
-#     le Tor Project : https://www.torproject.org/download/tor/)
+#     le Tor Project : https://www.torproject.org/download/tor/). En plus de son
+#     empreinte, sa signature GPG est vérifiée (gpgv : livré avec Git pour Windows)
 #
-#   python fetch_binaries.py
+#   python fetch_binaries.py                      (signature de Tor vérifiée si gpgv est là)
+#   python fetch_binaries.py --require-signature  (gpgv obligatoire : utilisé par le workflow)
 #
 # build.py copie ensuite bin/ à côté de l'exécutable : l'utilisateur final n'a rien
 # à installer. Chaque archive est vérifiée avec l'empreinte SHA-256 publiée avec elle
@@ -18,8 +20,11 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 
@@ -48,6 +53,14 @@ TOR_DOWNLOADS = "https://aus1.torproject.org/torbrowser/update_3/release/downloa
 TOR_DIST = "https://dist.torproject.org/torbrowser/{version}/"
 TOR_ARCHIVE = "tor-expert-bundle-windows-x86_64-{version}.tar.gz"
 TOR_CHECKSUMS = "sha256sums-signed-build.txt"
+# Signature du Tor Expert Bundle : clé "Tor Browser Developers (signing key)". Elle est
+# récupérée à chaque build par WKD (comme le fait gpg --locate-keys torbrowser@torproject.org)
+# et reconnue à l'empreinte de sa clé principale, publiée par le Tor Project :
+# https://support.torproject.org/tbb/how-to-verify-signature
+TOR_SIGNING_KEY = "EF6E286DDA85EA2A4BA7DE684E2C6E8793298290"
+TOR_KEY_URL = ("https://openpgpkey.torproject.org/.well-known/openpgpkey/torproject.org/hu/"
+               "kounek7zrdx745qydx6p59t9mqjpuhdf?l=torbrowser")
+GPGV_PATHS = (r"C:\Program Files\Git\usr\bin\gpgv.exe",)  # livré avec Git pour Windows
 
 
 class FetchError(Exception):
@@ -123,6 +136,50 @@ def check_sha256(data, expected, name):
     return data
 
 
+def find_gpgv():
+    found = shutil.which("gpgv")
+    return found or next((path for path in GPGV_PATHS if os.path.isfile(path)), None)
+
+
+def verify_signature(data, signature, key, fingerprint, gpgv):
+    """
+    Vérifie la signature OpenPGP détachée `signature` de `data` avec la clé publique `key`
+    (format binaire). Elle doit venir de la clé principale `fingerprint` ou de l'une de ses
+    sous-clés. gpgv ne fait que vérifier : il ne touche à aucun trousseau de l'utilisateur.
+    Lève FetchError si la signature est absente, fausse ou d'une autre clé.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        for name, content in (("key.gpg", key), ("data", data), ("data.asc", signature)):
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(content)
+        # chemins relatifs : le gpgv de Git pour Windows comprend mal les chemins "C:\..."
+        result = subprocess.run([gpgv, "--homedir", ".", "--status-fd", "1", "--keyring", "./key.gpg",
+                                 "data.asc", "data"], cwd=folder, capture_output=True)
+    status = result.stdout.decode("utf-8", "replace").splitlines()
+    signers = set()
+    for line in status:
+        fields = line.split()
+        if fields[:2] == ["[GNUPG:]", "VALIDSIG"]:
+            signers.update((fields[2].upper(), fields[-1].upper()))  # sous-clé, clé principale
+    good = any(line.startswith("[GNUPG:] GOODSIG ") for line in status)
+    if result.returncode != 0 or not good or fingerprint.upper() not in signers:
+        detail = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise FetchError(f"signature GPG invalide ({detail[-1] if detail else 'clé inattendue'})")
+
+
+def check_tor_signature(data, url, require):
+    """Signature du Tor Expert Bundle par le Tor Project (voir TOR_SIGNING_KEY)."""
+    gpgv = find_gpgv()
+    if not gpgv:
+        if require:
+            raise FetchError("gpgv introuvable : impossible de vérifier la signature de Tor")
+        print("  ATTENTION : gpgv introuvable, signature de Tor non vérifiée (empreinte SHA-256 seulement)")
+        return False
+    verify_signature(data, http_get(url + ".asc"), http_get(TOR_KEY_URL), TOR_SIGNING_KEY, gpgv)
+    print(f"  signature vérifiée (clé du Tor Project {TOR_SIGNING_KEY})")
+    return True
+
+
 def archive_members(data):
     """(chemin, lecture du contenu) pour chaque fichier d'une archive .zip ou .tar.gz."""
     if zipfile.is_zipfile(io.BytesIO(data)):
@@ -179,8 +236,11 @@ def wanted_tor(path):
     return None
 
 
-def fetch_tor(bin_dir):
-    """Dernier Tor Expert Bundle pour Windows, vérifié avec les empreintes publiées par le Tor Project."""
+def fetch_tor(bin_dir, require_signature=False):
+    """
+    Dernier Tor Expert Bundle pour Windows, vérifié avec l'empreinte et la signature GPG
+    publiées par le Tor Project.
+    """
     print("tor (torproject.org)", flush=True)
     try:
         version = str(json.loads(http_get(TOR_DOWNLOADS, accept="application/json")).get("version") or "")
@@ -194,14 +254,16 @@ def fetch_tor(bin_dir):
     if not expected:
         raise FetchError(f"empreinte SHA-256 introuvable pour {name}")
     print(f"  téléchargement de {name}...", flush=True)
-    files = extract(check_sha256(http_get(base + name), expected, name), wanted_tor, bin_dir)
+    data = check_sha256(http_get(base + name), expected, name)
+    check_tor_signature(data, base + name, require_signature)
+    files = extract(data, wanted_tor, bin_dir)
     if "tor.exe" not in files:
         raise FetchError(f"tor.exe absent de {name}")
     print(f"  {version} : {', '.join(files)}")
     return files
 
 
-def fetch(bin_dir=BIN_DIR):
+def fetch(bin_dir=BIN_DIR, require_signature=False):
     results = {}
     for name, wanted in (("ffmpeg", wanted_ffmpeg), ("deno", wanted_deno)):
         source = SOURCES[name]
@@ -213,7 +275,7 @@ def fetch(bin_dir=BIN_DIR):
             raise FetchError(f"rien à extraire de {asset['name']}")
         print(f"  {release.get('tag_name')} : {', '.join(files)}")
         results[name] = files
-    results["tor"] = fetch_tor(bin_dir)
+    results["tor"] = fetch_tor(bin_dir, require_signature)
     for required in ("ffmpeg.exe", "ffprobe.exe", "deno.exe", "tor.exe"):
         if not os.path.isfile(os.path.join(bin_dir, required)):
             raise FetchError(f"{required} manquant après extraction")
@@ -226,7 +288,7 @@ def main():
               "deno et tor avec le gestionnaire de paquets. (--force pour télécharger quand même.)")
         return 0
     try:
-        fetch()
+        fetch(require_signature="--require-signature" in sys.argv[1:])
     except FetchError as e:
         print(f"Échec : {e}", file=sys.stderr)
         return 1

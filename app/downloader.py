@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 from yt_dlp import YoutubeDL
 from yt_dlp.postprocessor import (
@@ -29,6 +30,7 @@ log = logging.getLogger(__name__)
 TEMP_DIR_NAME = ".glane-tmp"
 LEGACY_TEMP_DIR_NAME = ".webviddl-tmp"  # ancien nom : fichiers partiels des téléchargements en pause
 OUTPUT_TEMPLATE = "%(title).150B.%(ext)s"
+YOUTUBE_OEMBED = "https://www.youtube.com/oembed?"
 
 # nom du post-processeur yt-dlp -> étape affichée dans la file
 PP_STEPS = {
@@ -42,7 +44,15 @@ PP_STEPS = {
 
 
 class DownloadFailed(Exception):
-    """Erreur à afficher telle quelle à l'utilisateur."""
+    """
+    Erreur à afficher telle quelle à l'utilisateur. `kind` dit si un autre circuit Tor
+    peut aider (voir classify_error) ; `video_id` : identifiant YouTube concerné.
+    """
+
+    def __init__(self, message="", kind=None, video_id=None):
+        super().__init__(message)
+        self.kind = kind
+        self.video_id = video_id
 
 
 class Cancelled(DownloadCancelled):
@@ -57,6 +67,62 @@ def clean_error(error):
     text = re.sub(r"\s*\(caused by .*\)\s*$", "", text, flags=re.S)
     text = re.sub(r"\s+", " ", text)
     return text or type(error).__name__
+
+
+# Nature des erreurs de yt-dlp, pour savoir si un autre circuit Tor peut aider.
+# Les messages sont ceux de yt-dlp (en anglais), après clean_error.
+ERROR_KINDS = (
+    # le lien ne mène à aucune vidéo
+    ("bad_link", r"is not a valid URL|Incomplete YouTube ID|looks truncated"),
+    # page chargée, mais sans vidéo : lien faux... ou page anti-robots servie à la sortie Tor
+    ("unsupported", r"Unsupported URL"),
+    # la page, la vidéo, la playlist ou la chaîne n'existe pas (ou plus). « Unable » avec une
+    # majuscule : la page elle-même ; « unable to download video data » (un morceau de la
+    # vidéo, pendant le téléchargement) peut se réessayer
+    ("not_found", r"(?-i:Unable to download) [\w ]+: HTTP Error (404|410)\b|(playlist|channel) does not exist"),
+    # la vidéo existe, mais personne ne peut la voir ainsi, quel que soit le circuit
+    ("unavailable", r"Private video|removed by the uploader|has been terminated|copyright claim"
+                    r"|members-only|Join this channel|Premium members|confirm your age|live event will begin"),
+    # « Video unavailable » de YouTube : vidéo inexistante... ou sortie Tor refusée
+    ("youtube_unavailable", r"\[youtube\] (?P<id>[0-9A-Za-z_-]{11}): Video unavailable"),
+    # site introuvable : faute de frappe dans l'adresse... ou sortie Tor en panne
+    ("unreachable", r"Failed to resolve|Name or service not known|getaddrinfo failed"
+                    r"|nodename nor servname|host unreachable"),
+)
+# erreurs pour lesquelles un autre circuit Tor ne changera rien
+PERMANENT_ERRORS = ("bad_link", "not_found", "unavailable")
+
+
+def classify_error(text):
+    """
+    Nature d'une erreur de yt-dlp : (kind, video_id). kind vaut l'un des noms de
+    ERROR_KINDS, ou None pour les autres erreurs, souvent une sortie Tor refusée
+    ("Sign in to confirm you're not a bot", 403, 429...) : là, un autre circuit peut marcher.
+    """
+    for kind, pattern in ERROR_KINDS:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return kind, match.groupdict().get("id")
+    return None, None
+
+
+def failure(error):
+    """DownloadFailed d'une erreur de yt-dlp, avec sa nature (voir classify_error)."""
+    text = clean_error(error)
+    kind, video_id = classify_error(text)
+    return DownloadFailed(text, kind, video_id)
+
+
+def explain(error):
+    """Message pour l'utilisateur d'une erreur classée : en clair pour les liens faux."""
+    kind = getattr(error, "kind", None)
+    if kind == "unsupported":
+        kind = "bad_link"
+    if kind in ("bad_link", "not_found", "unreachable"):
+        return t(f"err.{kind}")
+    if kind == "unavailable":
+        return t("err.unavailable", v=error)
+    return str(error)
 
 
 class _Logger:
@@ -368,7 +434,25 @@ class Downloader:
             raise
         except Exception as e:
             log.info("Recherche échouée pour %s : %s", url, e)
-            raise DownloadFailed(clean_error(e)) from e
+            raise failure(e) from e
+
+    def youtube_video_exists(self, video_id, proxy=None):
+        """
+        Demande à YouTube si la vidéo existe : True / False, ou None si on ne sait pas.
+        oEmbed (la petite API d'intégration de YouTube) répond 404 pour une vidéo qui
+        n'existe pas, et reste souvent accessible quand la page de la vidéo refuse la
+        sortie Tor. Passe par `proxy`, comme la recherche : jamais en direct si elle passait par Tor.
+        """
+        url = YOUTUBE_OEMBED + urllib.parse.urlencode(
+            {"format": "json", "url": f"https://www.youtube.com/watch?v={video_id}"})
+        try:
+            net.http_get_json(url, proxy=proxy, timeout=15)
+            return True
+        except net.NetError as e:
+            if "HTTP Error 404" in str(e):
+                return False
+            log.info("oEmbed sans réponse pour %s : %s", video_id, e)
+            return None
 
     def simulate(self, info, spec):
         """
@@ -478,7 +562,7 @@ class Downloader:
             if tracker.cancel_event.is_set():
                 raise Cancelled() from None
             log.info("Téléchargement échoué pour %s : %s", item.url, e)
-            raise DownloadFailed(clean_error(e)) from e
+            raise failure(e) from e
         if not info:
             raise DownloadFailed(t("err.no_file"))
         return info
