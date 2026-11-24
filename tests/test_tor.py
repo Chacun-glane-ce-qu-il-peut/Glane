@@ -7,26 +7,32 @@ import pytest
 from app import paths
 from app.tor_proxy import TorError, TorProxy
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="le faux tor est un script shell")
-
-FAKE_TOR = """#!/bin/sh
-echo "Nov 16 12:00:00.000 [notice] Tor 0.4.8 running on Linux"
-echo "Nov 16 12:00:01.000 [notice] Bootstrapped 10% (conn_done): Connected to a relay"
-echo "Nov 16 12:00:02.000 [notice] Bootstrapped 75% (enough_dirinfo): Loaded enough directory info"
+FAKE_TOR = """import sys, time
+print("Nov 16 12:00:00.000 [notice] Tor 0.4.8 running", flush=True)
+print("Nov 16 12:00:01.000 [notice] Bootstrapped 10% (conn_done): Connected to a relay", flush=True)
+print("Nov 16 12:00:02.000 [notice] Bootstrapped 75% (enough_dirinfo): Loaded enough directory info", flush=True)
 {last}
 """
+STARTED = 'print("Nov 16 12:00:03.000 [notice] Bootstrapped 100% (done): Done", flush=True)\ntime.sleep(60)'
+FAILED = 'print("Nov 16 12:00:03.000 [err] Reading config failed--see warnings above.", flush=True)\nsys.exit(1)'
 
 
 def install_fake_tor(tmp_path, monkeypatch, last):
-    script = tmp_path / "tor"
+    """Faux tor : un script Python, lancé par un petit lanceur (.cmd sous Windows, sh ailleurs)."""
+    script = tmp_path / "fake_tor.py"
     script.write_text(FAKE_TOR.format(last=last))
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setattr(paths, "find_tor", lambda: str(script))
+    if sys.platform == "win32":
+        launcher = tmp_path / "tor.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{script}" %*\n')
+    else:
+        launcher = tmp_path / "tor"
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(paths, "find_tor", lambda: str(launcher))
 
 
 def test_start_reports_progress_and_stop(tmp_path, monkeypatch):
-    install_fake_tor(tmp_path, monkeypatch,
-                     'echo "Nov 16 12:00:03.000 [notice] Bootstrapped 100% (done): Done"\nexec sleep 60')
+    install_fake_tor(tmp_path, monkeypatch, STARTED)
     tor = TorProxy()
     progress = []
     proxy = tor.start(on_progress=progress.append)
@@ -41,8 +47,7 @@ def test_start_reports_progress_and_stop(tmp_path, monkeypatch):
 
 
 def test_start_failure_gives_tor_message(tmp_path, monkeypatch):
-    install_fake_tor(tmp_path, monkeypatch,
-                     'echo "Nov 16 12:00:03.000 [err] Reading config failed--see warnings above."\nexit 1')
+    install_fake_tor(tmp_path, monkeypatch, FAILED)
     tor = TorProxy()
     with pytest.raises(TorError) as error:
         tor.start()
@@ -116,8 +121,7 @@ def test_each_circuit_url_uses_its_own_socks_identity(tmp_path, monkeypatch, ser
 
     seen = []
     listener = socks5_server(seen)
-    install_fake_tor(tmp_path, monkeypatch,
-                     'echo "Nov 16 12:00:03.000 [notice] Bootstrapped 100% (done): Done"\nexec sleep 60')
+    install_fake_tor(tmp_path, monkeypatch, STARTED)
     tor = TorProxy()
     tor.start()
     try:
@@ -140,8 +144,7 @@ def test_download_first_reuses_the_circuit_of_the_search(tmp_path, monkeypatch, 
     from app.network import Network
     from app.queue_manager import DownloadItem
 
-    install_fake_tor(tmp_path, monkeypatch,
-                     'echo "Nov 16 12:00:03.000 [notice] Bootstrapped 100% (done): Done"\nexec sleep 60')
+    install_fake_tor(tmp_path, monkeypatch, STARTED)
     tor = TorProxy()
     network = Network(settings, tor)
     item = DownloadItem("http://x/1", "video", {"label": "MP4"}, str(tmp_path), via="tor")

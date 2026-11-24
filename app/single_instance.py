@@ -25,8 +25,9 @@ ASFW_ANY = -1
 
 
 class SingleInstance:
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, mutex_name=APP_MUTEX):
         self.data_dir = Path(data_dir)
+        self.mutex_name = mutex_name  # Windows ; les tests en prennent un à eux
         self.info_path = self.data_dir / "instance.json"
         self._lock = None      # handle du mutex (Windows) ou fichier verrouillé
         self._server = None
@@ -47,9 +48,9 @@ class SingleInstance:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateMutexW.restype = wintypes.HANDLE
         kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
-        handle = kernel32.CreateMutexW(None, False, APP_MUTEX)
+        handle = kernel32.CreateMutexW(None, False, self.mutex_name)
         if not handle:
-            log.warning("Mutex %s non créé (erreur %s)", APP_MUTEX, ctypes.get_last_error())
+            log.warning("Mutex %s non créé (erreur %s)", self.mutex_name, ctypes.get_last_error())
             return True  # dans le doute, on démarre
         if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
             kernel32.CloseHandle(handle)
