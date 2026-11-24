@@ -77,6 +77,66 @@ jobs:
           "$pwd\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - run: python -m pytest tests -q -rs
 
+  # TEMPORAIRE (diagnostic, à retirer avant la PR) : comment YouTube répond via Tor
+  diagnose-youtube-tor:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: denoland/setup-deno@v2
+      - name: Install Tor and dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends tor
+          pip install --require-hashes -r requirements-lock.txt
+          pip install --upgrade "yt-dlp[default]"
+      - name: Search through Tor
+        env:
+          GLANE_DATA_DIR: /tmp/glane-data
+        run: |
+          python - <<'PY'
+          import time
+          from app import net
+          from app.downloader import Downloader, DownloadFailed
+          from app.settings import Settings
+          from app.tor_proxy import TorProxy
+
+          def check(name, url, proxy):
+              start = time.time()
+              try:
+                  data = net.http_get(url, proxy=proxy, timeout=20)
+                  return f"{name}: 200, {len(data)} octets, début={data[:50]!r} ({time.time() - start:.1f} s)"
+              except net.NetError as e:
+                  return f"{name}: {str(e)[:220]} ({time.time() - start:.1f} s)"
+
+          def sources(vid):
+              return [("miniature", f"https://i.ytimg.com/vi/{vid}/default.jpg"),
+                      ("oembed", "https://www.youtube.com/oembed?format=json&url=https%3A//www.youtube.com/watch%3Fv%3D" + vid)]
+
+          tor = TorProxy()
+          tor.start()
+          print("Tor connecté, sortie :", tor.test_tor_connexion(tor.new_circuit_url()), flush=True)
+          downloader = Downloader(Settings())
+          for vid in ("aaaaaaaaaaa", "dQw4w9WgXcQ"):
+              for attempt in range(1, 4):
+                  proxy = tor.new_circuit_url()
+                  start = time.time()
+                  try:
+                      info = downloader.get_infos(f"https://www.youtube.com/watch?v={vid}", proxy)
+                      print(f"[{vid}] essai {attempt} : OK {info.get('title')!r} ({time.time() - start:.1f} s)", flush=True)
+                  except DownloadFailed as e:
+                      print(f"[{vid}] essai {attempt} : kind={e.kind} id={e.video_id} | {str(e)[:400]} ({time.time() - start:.1f} s)", flush=True)
+                  for name, url in sources(vid):
+                      print("    via Tor   ", check(name, url, tor.new_circuit_url()), flush=True)
+          for vid in ("aaaaaaaaaaa", "dQw4w9WgXcQ"):
+              for name, url in sources(vid):
+                  print(f"[{vid}] sans Tor", check(name, url, None), flush=True)
+          tor.stop()
+          PY
+
   windows:
     needs: tests
     runs-on: windows-latest
