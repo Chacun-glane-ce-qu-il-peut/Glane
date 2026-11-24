@@ -30,6 +30,7 @@ class TorProxy:
     def __init__(self):
         self.tor_process = None
         self.port = None
+        self.http_tunnel_port = None  # proxy HTTP (CONNECT) de Tor, pour ffmpeg
         self.exit_ip = None
         self._lock = threading.Lock()
 
@@ -46,6 +47,15 @@ class TorProxy:
         pas par le DNS de la machine.
         """
         return f"socks5h://127.0.0.1:{self.port}" if self.running else None
+
+    @property
+    def http_tunnel_url(self):
+        """
+        Proxy HTTP de Tor (son HTTPTunnelPort), None si Tor n'est pas lancé. Pour ffmpeg :
+        quand yt-dlp lui confie un téléchargement (directs, certains flux HLS), ffmpeg ignore
+        les proxys SOCKS et se connecterait en direct, mais il sait utiliser un proxy HTTP.
+        """
+        return f"http://127.0.0.1:{self.http_tunnel_port}" if self.running and self.http_tunnel_port else None
 
     def new_circuit_url(self):
         """
@@ -76,10 +86,11 @@ class TorProxy:
                 raise TorError(t("tor.missing"))
 
             port = self._free_port()
+            tunnel_port = self._free_port(preferred=(), avoid=port)
             data_dir = paths.user_data_dir() / "tor"
             data_dir.mkdir(parents=True, exist_ok=True)
-            cmd = [tor_path, "--SocksPort", f"127.0.0.1:{port}", "--DataDirectory", str(data_dir),
-                   "--Log", "notice stdout"]
+            cmd = [tor_path, "--SocksPort", f"127.0.0.1:{port}", "--HTTPTunnelPort", f"127.0.0.1:{tunnel_port}",
+                   "--DataDirectory", str(data_dir), "--Log", "notice stdout"]
             if bridges:
                 cmd += ["--UseBridges", "1"]
                 for plugin in bridges["plugins"]:
@@ -120,6 +131,7 @@ class TorProxy:
 
             self.tor_process = process
             self.port = port
+            self.http_tunnel_port = tunnel_port
             self.exit_ip = None
             log.info("Tor démarré (PID %s, port %s)", process.pid, port)
             return self.proxy_url
@@ -139,15 +151,17 @@ class TorProxy:
                 if match.group(1) == "100":
                     bootstrapped.set()
 
-    def _free_port(self):
-        """9050 comme d'habitude s'il est libre, sinon un port libre quelconque."""
-        for port in (DEFAULT_PORT, 0):
+    def _free_port(self, preferred=(DEFAULT_PORT,), avoid=None):
+        """9050 comme d'habitude s'il est libre, sinon un port libre quelconque (autre que `avoid`)."""
+        for port in (*preferred, 0, 0):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                 try:
                     sock.bind(("127.0.0.1", port))
-                    return sock.getsockname()[1]
+                    found = sock.getsockname()[1]
                 except OSError:
                     continue
+            if found != avoid:
+                return found
         raise TorError(t("tor.failed", v="no free port"))
 
     # ----------------------------------------------------------------- arrêt
@@ -155,6 +169,7 @@ class TorProxy:
         with self._lock:
             process, self.tor_process = self.tor_process, None
             self.port = None
+            self.http_tunnel_port = None
             self.exit_ip = None
         if process is not None:
             self._terminate(process)

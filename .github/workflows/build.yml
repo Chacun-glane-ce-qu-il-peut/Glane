@@ -18,8 +18,9 @@ on:
         type: boolean
         default: false
 
+# Par défaut, lecture seule : seule la publication de la release (job windows) écrit
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Tous les tests, sous Ubuntu et sous Windows (le système de la plupart des utilisateurs)
@@ -81,6 +82,8 @@ jobs:
     needs: tests
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: write       # créer le tag et publier la release
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6

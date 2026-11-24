@@ -70,6 +70,8 @@ def clean_error(error):
     text = re.sub(r";? please report this issue on .*$", "", text, flags=re.S)
     text = re.sub(r"\s*\(caused by .*\)\s*$", "", text, flags=re.S)
     text = re.sub(r"\s+", " ", text)
+    if isinstance(error, str):
+        return text  # message vide de yt-dlp : vide (et non « str »)
     return text or type(error).__name__
 
 
@@ -145,10 +147,12 @@ class _Logger:
         log.debug("%s", msg)
 
     def warning(self, msg):
-        log.warning("%s", clean_error(msg))
+        if clean_error(msg):
+            log.warning("%s", clean_error(msg))
 
     def error(self, msg):
-        log.error("%s", clean_error(msg))
+        if clean_error(msg):
+            log.error("%s", clean_error(msg))
 
 
 class _Tracker:
@@ -390,9 +394,31 @@ def remove_temp_dir(dest_dir, item_id):
             pass
 
 
+# ffmpeg ne sait pas utiliser un proxy SOCKS (Tor, ou celui de l'utilisateur) : quand yt-dlp
+# lui confie un téléchargement (directs, certains flux HLS), il ignorait le proxy et allait
+# chercher la vidéo en direct, avec la vraie adresse IP. On lui donne donc toujours un proxy
+# HTTP explicite (-http_proxy) : celui de Tor (son tunnel HTTP), celui de l'utilisateur s'il
+# est HTTP, sinon cette impasse : le téléchargement échoue au lieu de révéler l'adresse IP.
+# (Seule une variable no_proxy du système, rare sous Windows, pourrait encore l'en dispenser.)
+FFMPEG_DEAD_END_PROXY = "http://127.0.0.1:9"
+
+
+def ffmpeg_proxy(proxy, tor_tunnel=None):
+    """Proxy HTTP à imposer à ffmpeg pour ce proxy (None : connexion directe demandée)."""
+    if not proxy:
+        return None
+    if tor_tunnel:
+        return tor_tunnel
+    if proxy.lower().startswith("http://"):
+        return proxy
+    return FFMPEG_DEAD_END_PROXY
+
+
 class Downloader:
-    def __init__(self, settings):
+    def __init__(self, settings, ffmpeg_proxy_for=None):
         self.settings = settings
+        # proxy -> proxy HTTP pour ffmpeg (Network.ffmpeg_proxy connaît le tunnel de Tor)
+        self.ffmpeg_proxy_for = ffmpeg_proxy_for or ffmpeg_proxy
         self._sim_ydl = None
         self._sim_lock = threading.Lock()
 
@@ -413,6 +439,8 @@ class Downloader:
         }
         if proxy:  # None = connexion directe (ou proxy système)
             opts["proxy"] = proxy
+            # ffmpeg aussi, quand yt-dlp lui confie un téléchargement : jamais en direct
+            opts["external_downloader_args"] = {"ffmpeg_i": ["-http_proxy", self.ffmpeg_proxy_for(proxy)]}
         ffmpeg = paths.find_ffmpeg()
         if ffmpeg:
             opts["ffmpeg_location"] = ffmpeg
@@ -572,6 +600,9 @@ class Downloader:
             if tracker.cancel_event.is_set():
                 raise Cancelled() from None
             log.info("Téléchargement échoué pour %s : %s", item.url, e)
+            if proxy and self.ffmpeg_proxy_for(proxy) == FFMPEG_DEAD_END_PROXY and "ffmpeg exited" in str(e):
+                # flux confié à ffmpeg, bloqué pour ne pas sortir en direct (voir FFMPEG_DEAD_END_PROXY)
+                raise DownloadFailed(t("err.ffmpeg_socks")) from e
             raise failure(e) from e
         if not info:
             raise DownloadFailed(t("err.no_file"))

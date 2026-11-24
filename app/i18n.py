@@ -148,6 +148,12 @@ STRINGS = {
                     "This ffmpeg build cannot encode H.264 (libx264 missing)."),
     "err.recode": ("Le réencodage ffmpeg a échoué : {v}", "ffmpeg re-encoding failed: {v}"),
     "err.no_file": ("Le fichier final est introuvable.", "The final file could not be found."),
+    "err.ffmpeg_socks": ("Cette vidéo (un direct, par exemple) doit être téléchargée par ffmpeg, qui ne sait pas "
+                         "passer par un proxy SOCKS : le téléchargement a été bloqué pour ne pas révéler ton "
+                         "adresse IP. Utilise Tor ou un proxy HTTP pour cette vidéo.",
+                         "This video (a live stream, for instance) must be downloaded by ffmpeg, which cannot use "
+                         "a SOCKS proxy: the download was blocked so as not to reveal your IP address. Use Tor "
+                         "or an HTTP proxy for this video."),
     "err.unknown": ("Erreur inattendue : {v}", "Unexpected error: {v}"),
 
     # --- Tor ---
