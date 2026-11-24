@@ -32,6 +32,7 @@ class TorProxy:
         self.port = None
         self.http_tunnel_port = None  # proxy HTTP (CONNECT) de Tor, pour ffmpeg
         self.exit_ip = None
+        self._starting = None  # processus Tor en train de se connecter (stop() peut l'interrompre)
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ état
@@ -81,6 +82,8 @@ class TorProxy:
         with self._lock:
             if self.running:
                 return self.proxy_url
+            if self._starting is not None:
+                raise TorError(t("tor.failed", v="already starting"))
             tor_path = paths.find_tor()
             if not tor_path:
                 raise TorError(t("tor.missing"))
@@ -106,35 +109,55 @@ class TorProxy:
                                            cwd=(bridges or {}).get("cwd") or None)
             except OSError as e:
                 raise TorError(t("tor.failed", v=e)) from e
+            self._starting = process
 
-            bootstrapped = threading.Event()
-            last_lines = []
-            progress = {"percent": 0}
-            # Tor écrit en continu : on lit sa sortie dans un thread pendant toute sa
-            # vie, sinon le tube se remplit et Tor se bloque.
-            threading.Thread(target=self._read_output, daemon=True, name="tor-output",
-                             args=(process, bootstrapped, last_lines, on_progress, progress)).start()
-
-            started = time.time()
-            deadline = started + (BOOTSTRAP_TIMEOUT_BRIDGES if bridges else BOOTSTRAP_TIMEOUT)
-            while not bootstrapped.wait(0.2):
-                if process.poll() is not None:
-                    detail = last_lines[-1] if last_lines else f"exit code {process.returncode}"
-                    raise TorError(t("tor.failed", v=detail))
-                stalled = (not bridges and progress["percent"] <= STALLED_PERCENT
-                           and time.time() - started > STALLED_SECONDS)
-                if stalled or time.time() > deadline:
-                    self._terminate(process)
-                    log.info("Tor ne se connecte pas (%s %%) : %s", progress["percent"], last_lines[-1:])
-                    # Tor bloqué sur ce réseau ? Un pont peut aider (ou un autre pont)
-                    raise TorError(t("tor.timeout_bridge" if bridges else "tor.timeout"))
-
+        # La connexion (jusqu'à 5 minutes par un pont) se fait sans garder le verrou :
+        # stop() peut l'interrompre à tout moment (fermeture de Glane, réglages modifiés)
+        # au lieu d'attendre qu'elle se termine, ce qui figeait la fermeture.
+        try:
+            self._wait_bootstrap(process, on_progress, bridges)
+        except BaseException:
+            with self._lock:
+                if self._starting is process:
+                    self._starting = None
+            self._terminate(process)
+            raise
+        with self._lock:
+            if self._starting is not process:  # stop() appelé juste à la fin de la connexion
+                self._terminate(process)
+                raise TorError(t("tor.cancelled"))
+            self._starting = None
             self.tor_process = process
             self.port = port
             self.http_tunnel_port = tunnel_port
             self.exit_ip = None
-            log.info("Tor démarré (PID %s, port %s)", process.pid, port)
-            return self.proxy_url
+        log.info("Tor démarré (PID %s, port %s)", process.pid, port)
+        return self.proxy_url
+
+    def _wait_bootstrap(self, process, on_progress, bridges):
+        """Attend que Tor soit connecté au réseau ; lève TorError (échec, délai, annulation)."""
+        bootstrapped = threading.Event()
+        last_lines = []
+        progress = {"percent": 0}
+        # Tor écrit en continu : on lit sa sortie dans un thread pendant toute sa
+        # vie, sinon le tube se remplit et Tor se bloque.
+        threading.Thread(target=self._read_output, daemon=True, name="tor-output",
+                         args=(process, bootstrapped, last_lines, on_progress, progress)).start()
+
+        started = time.time()
+        deadline = started + (BOOTSTRAP_TIMEOUT_BRIDGES if bridges else BOOTSTRAP_TIMEOUT)
+        while not bootstrapped.wait(0.2):
+            if self._starting is not process:
+                raise TorError(t("tor.cancelled"))  # stop() pendant la connexion
+            if process.poll() is not None:
+                detail = last_lines[-1] if last_lines else f"exit code {process.returncode}"
+                raise TorError(t("tor.failed", v=detail))
+            stalled = (not bridges and progress["percent"] <= STALLED_PERCENT
+                       and time.time() - started > STALLED_SECONDS)
+            if stalled or time.time() > deadline:
+                log.info("Tor ne se connecte pas (%s %%) : %s", progress["percent"], last_lines[-1:])
+                # Tor bloqué sur ce réseau ? Un pont peut aider (ou un autre pont)
+                raise TorError(t("tor.timeout_bridge" if bridges else "tor.timeout"))
 
     def _read_output(self, process, bootstrapped, last_lines, on_progress, progress):
         for line in process.stdout:
@@ -166,13 +189,16 @@ class TorProxy:
 
     # ----------------------------------------------------------------- arrêt
     def stop(self):
+        """Arrête Tor, y compris s'il est encore en train de se connecter (sans attendre)."""
         with self._lock:
             process, self.tor_process = self.tor_process, None
+            starting, self._starting = self._starting, None
             self.port = None
             self.http_tunnel_port = None
             self.exit_ip = None
-        if process is not None:
-            self._terminate(process)
+        for running in (process, starting):
+            if running is not None:
+                self._terminate(running)
 
     def _terminate(self, process):
         try:

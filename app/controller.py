@@ -2,6 +2,7 @@
 import logging
 import queue
 import threading
+import time
 import webbrowser
 
 from app import paths, updater
@@ -416,8 +417,13 @@ class Controller:
         maintenant ; `restart_for_update` : l'utilisateur a demandé à redémarrer, Glane
         est relancé une fois la mise à jour installée.
         """
+        started = time.monotonic()
         # met en pause les téléchargements en cours et enregistre la file
         self.queue.shutdown(timeout=4.0)
+        paused = time.monotonic()
         # stop le tor lancé par l'appli (son tor.exe fait partie des fichiers remplacés)
         self.network.disconnect()
+        stopped = time.monotonic()
         self._install_ready_update(relaunch=restart_for_update)
+        log.info("Fermeture : file en pause en %.1f s, Tor arrêté en %.1f s%s", paused - started,
+                 stopped - paused, ", installeur lancé" if self.ready_update else "")

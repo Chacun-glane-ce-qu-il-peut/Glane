@@ -198,3 +198,26 @@ def test_with_a_bridge_tor_gets_more_time(tmp_path, monkeypatch):
                "plugins": [], "cwd": None}
     with pytest.raises(TorError, match="Essaie un autre pont"):
         TorProxy().start(bridges=options)
+
+
+def test_stop_interrupts_a_connection_in_progress(tmp_path, monkeypatch):
+    """
+    Fermer Glane pendant que Tor se connecte (jusqu'à 5 minutes par un pont) : stop()
+    interrompt la connexion au lieu de l'attendre, ce qui figeait la fermeture.
+    """
+    import threading
+    import time
+
+    install_fake_tor(tmp_path, monkeypatch, None, code=STUCK)  # coincé à 5 %, ne finit jamais
+    tor = TorProxy()
+    errors = []
+    starting = threading.Thread(target=lambda: errors.append(pytest.raises(TorError, tor.start)))
+    starting.start()
+    time.sleep(1)                       # Tor est lancé et « se connecte »
+    began = time.monotonic()
+    tor.stop()
+    assert time.monotonic() - began < 3  # immédiat (le processus est arrêté, pas attendu)
+    starting.join(5)
+    assert not starting.is_alive()
+    assert "annulée" in str(errors[0].value)
+    assert not tor.running

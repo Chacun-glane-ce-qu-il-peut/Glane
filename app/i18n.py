@@ -204,6 +204,7 @@ STRINGS = {
                                 "Glane pour Windows ; ailleurs, installe le paquet lyrebird.",
                                 "lyrebird cannot be found: this bridge cannot be used. It comes with Glane for "
                                 "Windows; elsewhere, install the lyrebird package."),
+    "tor.cancelled": ("Connexion à Tor annulée.", "Tor connection cancelled."),
     "tor.stopped": ("Tor s'est arrêté de façon inattendue.", "Tor stopped unexpectedly."),
 
     # --- proxy de l'utilisateur ---

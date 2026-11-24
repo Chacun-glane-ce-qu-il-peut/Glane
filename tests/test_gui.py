@@ -10,8 +10,8 @@ tkinter = pytest.importorskip("tkinter")
 def gui(settings, tmp_path):
     try:
         tkinter.Tk().destroy()
-    except tkinter.TclError:
-        pytest.skip("pas d'écran pour Tk")
+    except tkinter.TclError as e:
+        pytest.skip(f"pas d'écran pour Tk ({e})")
     from app.controller import Controller
     from app.downloader import Downloader
     from app.formatter import Formatter
@@ -32,7 +32,8 @@ def gui(settings, tmp_path):
     window.root.destroy()
 
 
-def test_settings_connection_tab_and_bridges(gui, settings):
+def test_settings_connection_tab(gui, settings, monkeypatch):
+    """Onglet Connexion : ponts Tor, puis mode strict (un seul test : une seule fenêtre Tk)."""
     from app import bridges
     from app.gui_settings import SettingsDialog
     from app.network import PROXY, TOR
@@ -61,15 +62,10 @@ def test_settings_connection_tab_and_bridges(gui, settings):
     dialog.on_anon_mode(TOR)
     gui.root.update()
     assert dialog.bridge_box.grid_info()
-    dialog.close()
 
-
-def test_strict_mode_needs_confirmation(gui, settings, monkeypatch):
+    # mode strict : il faut confirmer à l'activation
     from app import gui_settings
-    from app.gui_settings import SettingsDialog
 
-    dialog = SettingsDialog(gui)
-    gui.root.update()
     answers = []
     monkeypatch.setattr(gui_settings.messagebox, "askyesno", lambda *args, **kwargs: answers.pop(0))
 
