@@ -104,11 +104,12 @@ class Controller:
             doubts["youtube"] = self.downloader.youtube_video_exists(error.video_id, check_proxy)
             if doubts["youtube"] is False:
                 return t("err.not_found")
-        if kind == "unreachable":
-            # site introuvable : faute de frappe dans l'adresse... ou sortie Tor en panne.
-            # Deux circuits différents qui ne le trouvent pas : c'est l'adresse.
-            doubts["unreachable"] = doubts.get("unreachable", 0) + 1
-            if via != TOR or doubts["unreachable"] >= 2:
+        if kind in ("unreachable", "unsupported"):
+            # site introuvable (faute de frappe... ou sortie Tor en panne), page sans vidéo
+            # (lien faux... ou page anti-robots montrée à cette sortie) : deux circuits
+            # différents qui donnent la même réponse, c'est le lien.
+            doubts[kind] = doubts.get(kind, 0) + 1
+            if via != TOR or doubts[kind] >= 2:
                 return explain(error)
         return None
 

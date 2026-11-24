@@ -10,7 +10,7 @@ from app.downloader import DownloadFailed, Downloader, classify_error, explain
 @pytest.mark.parametrize("message, kind", [
     # vrais messages de yt-dlp (après clean_error)
     ("[generic] 'abc' is not a valid URL", "bad_link"),
-    ("Unsupported URL: https://example.org/contact", "bad_link"),
+    ("Unsupported URL: https://example.org/contact", "unsupported"),
     ("[youtube:truncated_id] abc: Incomplete YouTube ID abc. URL https://www.youtube.com/watch?v=abc looks truncated.",
      "bad_link"),
     ("[generic] absent: Unable to download webpage: HTTP Error 404: Not Found", "not_found"),
@@ -41,7 +41,8 @@ def test_youtube_video_id_is_kept():
 
 
 def test_explain_wrong_links_in_plain_words():
-    assert "ne mène à aucune vidéo" in explain(DownloadFailed("Unsupported URL: x", "bad_link"))
+    assert "ne mène à aucune vidéo" in explain(DownloadFailed("[generic] 'x' is not a valid URL", "bad_link"))
+    assert "ne mène à aucune vidéo" in explain(DownloadFailed("Unsupported URL: x", "unsupported"))
     assert "n'existe pas" in explain(DownloadFailed("HTTP Error 404", "not_found"))
     assert explain(DownloadFailed("Private video", "unavailable")) == "Vidéo inaccessible : Private video"
     assert explain(DownloadFailed("HTTP Error 403: Forbidden")) == "HTTP Error 403: Forbidden"
@@ -59,7 +60,7 @@ def web(tmp_path):
     server.shutdown()
 
 
-@pytest.mark.parametrize("path, kind", [("/absent.html", "not_found"), ("/page.html", "bad_link")])
+@pytest.mark.parametrize("path, kind", [("/absent.html", "not_found"), ("/page.html", "unsupported")])
 def test_real_search_errors_are_classified(settings, web, path, kind):
     with pytest.raises(DownloadFailed) as error:
         Downloader(settings).get_infos(web + path)

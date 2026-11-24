@@ -112,9 +112,16 @@ def search(settings, error, exists=None):
 
 
 def test_wrong_link_stops_at_once(settings):
-    attempts, checks, message = search(settings, "ERROR: Unsupported URL: http://x/lien")
+    attempts, checks, message = search(settings, "ERROR: [generic] 'lien' is not a valid URL")
     assert attempts == 1                                  # pas 12 circuits pour rien
     assert "ne mène à aucune vidéo" in message and "circuits" not in message
+
+
+def test_page_without_video_is_confirmed_by_a_second_circuit(settings):
+    # « Unsupported URL » : lien faux, ou page anti-robots montrée à cette sortie Tor
+    attempts, checks, message = search(settings, "ERROR: Unsupported URL: http://x/lien")
+    assert attempts == 2
+    assert "ne mène à aucune vidéo" in message
 
 
 def test_youtube_video_that_does_not_exist(settings):

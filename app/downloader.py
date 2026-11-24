@@ -69,11 +69,13 @@ def clean_error(error):
     return text or type(error).__name__
 
 
-# Erreurs qui ne dépendent pas de la sortie Tor : inutile d'essayer d'autres circuits.
+# Nature des erreurs de yt-dlp, pour savoir si un autre circuit Tor peut aider.
 # Les messages sont ceux de yt-dlp (en anglais), après clean_error.
 ERROR_KINDS = (
     # le lien ne mène à aucune vidéo
-    ("bad_link", r"is not a valid URL|Unsupported URL|Incomplete YouTube ID|looks truncated"),
+    ("bad_link", r"is not a valid URL|Incomplete YouTube ID|looks truncated"),
+    # page chargée, mais sans vidéo : lien faux... ou page anti-robots servie à la sortie Tor
+    ("unsupported", r"Unsupported URL"),
     # la page, la vidéo, la playlist ou la chaîne n'existe pas (ou plus). « Unable » avec une
     # majuscule : la page elle-même ; « unable to download video data » (un morceau de la
     # vidéo, pendant le téléchargement) peut se réessayer
@@ -114,6 +116,8 @@ def failure(error):
 def explain(error):
     """Message pour l'utilisateur d'une erreur classée : en clair pour les liens faux."""
     kind = getattr(error, "kind", None)
+    if kind == "unsupported":
+        kind = "bad_link"
     if kind in ("bad_link", "not_found", "unreachable"):
         return t(f"err.{kind}")
     if kind == "unavailable":
