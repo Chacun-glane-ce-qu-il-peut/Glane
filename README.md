@@ -48,6 +48,11 @@ par le réseau Tor.
   **Mes ponts** (ponts privés obtenus sur [bridges.torproject.org](https://bridges.torproject.org/options),
   à coller). Un pont ne change que l'entrée dans le réseau Tor : il est plus lent, et les sites
   voient toujours une sortie Tor. Si Tor n'arrive pas à se connecter, Glane propose d'essayer un pont.
+- **Mode strict** (Réglages → Connexion, désactivé par défaut) : Glane ne se connecte à rien sans
+  Tor ou le proxy, ni recherche, ni téléchargement, ni miniature, ni mise à jour. La vérification
+  des mises à jour attend que Tor (ou le proxy) soit connecté : sans connexion régulière, les
+  corrections de sécurité et les adaptations aux changements de YouTube arrivent en retard. Une
+  confirmation l'explique à l'activation.
 - **Proxy / VPN** : dans les réglages (onglet Connexion), on peut choisir **Mon proxy / VPN** à la place de Tor : il suffit
   de coller l'adresse SOCKS5 ou HTTP fournie par son service VPN ou son serveur
   (`serveur:1080`, `socks5://utilisateur:motdepasse@serveur:1080`…) et de la tester. L'interrupteur
@@ -211,7 +216,9 @@ downloading videos and music, with the ability to anonymize connections through 
   video call, nothing to set up), built-in **obfs4** or **meek** bridges (from the Tor Project,
   updated with each release), or **My bridges** (private bridges from
   [bridges.torproject.org](https://bridges.torproject.org/options)). A bridge only changes the entry
-  into Tor: it is slower, and sites still see a Tor exit. In the settings (Connection tab), users
+  into Tor: it is slower, and sites still see a Tor exit. **Strict mode** (Settings → Connection, off
+  by default): nothing connects without Tor or the proxy, updates included, which are checked once
+  Tor or the proxy is connected. In the settings (Connection tab), users
   can also pick **My proxy / VPN** instead and paste the SOCKS5 or HTTP address given by their VPN
   service or server. A download requested through Tor or the proxy never falls back to a direct
   connection.

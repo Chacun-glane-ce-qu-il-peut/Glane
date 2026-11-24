@@ -10,8 +10,8 @@ tkinter = pytest.importorskip("tkinter")
 def gui(settings, tmp_path):
     try:
         tkinter.Tk().destroy()
-    except tkinter.TclError:
-        pytest.skip("pas d'écran pour Tk")
+    except tkinter.TclError as e:
+        pytest.skip(f"pas d'écran pour Tk ({e})")
     from app.controller import Controller
     from app.downloader import Downloader
     from app.formatter import Formatter
@@ -32,7 +32,8 @@ def gui(settings, tmp_path):
     window.root.destroy()
 
 
-def test_settings_connection_tab_and_bridges(gui, settings):
+def test_settings_connection_tab(gui, settings, monkeypatch):
+    """Onglet Connexion : ponts Tor, puis mode strict (un seul test : une seule fenêtre Tk)."""
     from app import bridges
     from app.gui_settings import SettingsDialog
     from app.network import PROXY, TOR
@@ -61,4 +62,22 @@ def test_settings_connection_tab_and_bridges(gui, settings):
     dialog.on_anon_mode(TOR)
     gui.root.update()
     assert dialog.bridge_box.grid_info()
+
+    # mode strict : il faut confirmer à l'activation
+    from app import gui_settings
+
+    answers = []
+    monkeypatch.setattr(gui_settings.messagebox, "askyesno", lambda *args, **kwargs: answers.pop(0))
+
+    answers.append(False)                       # « Non » : le mode strict reste coupé
+    dialog.strict_switch.select()
+    dialog.on_strict()
+    assert not settings.get("strict_anon") and not dialog.strict_switch.get()
+
+    answers.append(True)                        # « Oui » : activé, et l'état le dit
+    dialog.strict_switch.select()
+    dialog.on_strict()
+    gui.root.update()
+    assert settings.get("strict_anon")
+    assert gui.anon_info.cget("text").startswith("Mode strict")
     dialog.close()

@@ -100,6 +100,12 @@ def main():
         gui.run()  # Start the GUI event loop (after controller is set)
     finally:
         instance.close()
+    # Tout est enregistré (file, réglages) et l'installeur éventuel est lancé : on quitte
+    # sans attendre d'éventuels threads de bibliothèques (yt-dlp...). Glane garde sinon son
+    # verrou, et l'installeur d'une mise à jour attendrait jusqu'à une minute avant de le forcer.
+    logging.getLogger(__name__).info("Glane fermé")
+    logging.shutdown()
+    os._exit(0)
 
 
 if __name__ == "__main__":

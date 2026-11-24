@@ -2,6 +2,7 @@
 import logging
 import queue
 import threading
+import time
 import webbrowser
 
 from app import paths, updater
@@ -31,6 +32,7 @@ class Controller:
         self.updater = app_updater
 
         self.ready_update = None    # nouvelle version téléchargée, installée à la fermeture
+        self.updates_waiting = False  # mode strict : vérification remise à la prochaine connexion
         self._app_update_lock = threading.Lock()
         self._active_search = None  # token de la recherche en cours (None : aucune)
         self._thumbnails = {}     # (url, taille) -> image PIL
@@ -223,7 +225,7 @@ class Controller:
         mode = self.network.mode
         if not on:
             self.network.disconnect()
-            status(t(f"{mode}.off"), "off")
+            status(self.off_status(), "off")
             return
 
         def progress(percent):
@@ -245,13 +247,15 @@ class Controller:
             status(self.tor_status(ip), "on")
         else:
             status(t("proxy.on", v=ip, p=describe_proxy(self.network.proxy_url)), "on")
+        if self.updates_waiting and self.settings.get("auto_update"):
+            self.check_updates()  # mode strict : la vérification du démarrage, maintenant par Tor / le proxy
 
     def anon_settings_changed(self):
         """Mode ou adresse du proxy modifiés dans les réglages : on coupe la connexion en cours."""
         was_connected = self.network.active is not None
         if was_connected:
             self._thread(self.network.disconnect)
-        message = t("set.anon.changed") if was_connected else t(f"{self.network.mode}.off")
+        message = t("set.anon.changed") if was_connected else self.off_status()
         self.gui.set_anon_status(message, "off")
         self.gui.refresh_anon_mode()
 
@@ -264,6 +268,17 @@ class Controller:
             except NetworkError as e:
                 self.gui.call(report, str(e), False)
         self._thread(work)
+
+    def off_status(self):
+        """État affiché quand l'interrupteur est coupé : connexion directe, ou rien du tout (mode strict)."""
+        return t("strict.off") if self.network.strict else t(f"{self.network.mode}.off")
+
+    def strict_changed(self):
+        """Mode strict activé / désactivé dans les réglages."""
+        if self.network.active is None:
+            self.gui.set_anon_status(self.off_status(), "off")
+        if not self.network.strict and self.updates_waiting and self.settings.get("auto_update"):
+            self.check_updates()  # plus de raison d'attendre une connexion
 
     def tor_status(self, ip):
         """
@@ -296,7 +311,16 @@ class Controller:
         """
         Vérifie les mises à jour de l'appli et de yt-dlp en arrière-plan.
         `report(message, ok)` reçoit le résultat (vérification manuelle depuis les réglages).
+        Mode strict sans Tor ni proxy connecté : rien ne part. La vérification automatique
+        attend la prochaine connexion ; une demande manuelle explique pourquoi elle n'a pas lieu.
         """
+        if self.network.strict and self.network.current() is None:
+            if report:
+                self.gui.call(report, t("strict.updates"), False)
+            else:
+                self.updates_waiting = True
+            return
+        self.updates_waiting = False
         self._thread(self._check_updates, manual, report)
 
     def _check_updates(self, manual, report):
@@ -383,7 +407,7 @@ class Controller:
             # premier lancement après une mise à jour automatique : on le dit
             self.gui.show_notice(t("upd.app_installed", v=self.settings.version), 15000)
         self.gui.refresh_anon_mode()
-        self.gui.set_anon_status(t(f"{self.network.mode}.off"), "off")
+        self.gui.set_anon_status(self.off_status(), "off")
         if self.settings.get("auto_update"):
             self.check_updates()
 
@@ -393,8 +417,13 @@ class Controller:
         maintenant ; `restart_for_update` : l'utilisateur a demandé à redémarrer, Glane
         est relancé une fois la mise à jour installée.
         """
+        started = time.monotonic()
         # met en pause les téléchargements en cours et enregistre la file
         self.queue.shutdown(timeout=4.0)
+        paused = time.monotonic()
         # stop le tor lancé par l'appli (son tor.exe fait partie des fichiers remplacés)
         self.network.disconnect()
+        stopped = time.monotonic()
         self._install_ready_update(relaunch=restart_for_update)
+        log.info("Fermeture : file en pause en %.1f s, Tor arrêté en %.1f s%s", paused - started,
+                 stopped - paused, ", installeur lancé" if self.ready_update else "")

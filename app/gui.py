@@ -758,6 +758,10 @@ class GUI:
         # puis lance l'installation de la nouvelle version si elle est prête
         self._closing = True
         try:
+            # la fenêtre disparaît tout de suite : l'arrêt (file, Tor) peut prendre quelques
+            # secondes, inutile de montrer une fenêtre figée « Ne répond pas »
+            self.root.withdraw()
+            self.root.update_idletasks()
             self.controller.event_on_closing(restart_for_update)
         finally:
             self.root.destroy()
