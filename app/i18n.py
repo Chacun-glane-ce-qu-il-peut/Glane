@@ -204,6 +204,10 @@ STRINGS = {
                                 "Glane pour Windows ; ailleurs, installe le paquet lyrebird.",
                                 "lyrebird cannot be found: this bridge cannot be used. It comes with Glane for "
                                 "Windows; elsewhere, install the lyrebird package."),
+    "tor.already_running": ("Un Tor lancé par une session précédente de Glane tourne encore. Ferme « tor » dans le "
+                            "Gestionnaire des tâches (ou redémarre l'ordinateur), puis réessaie.",
+                            "A Tor started by a previous Glane session is still running. Close “tor” in the Task "
+                            "Manager (or restart the computer), then try again."),
     "tor.cancelled": ("Connexion à Tor annulée.", "Tor connection cancelled."),
     "tor.stopped": ("Tor s'est arrêté de façon inattendue.", "Tor stopped unexpectedly."),
 

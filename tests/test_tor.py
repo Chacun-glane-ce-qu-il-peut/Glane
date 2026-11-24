@@ -9,6 +9,8 @@ from app.tor_proxy import TorError, TorProxy
 
 FAKE_TOR = """import sys, time
 print("Nov 16 12:00:00.000 [notice] Tor 0.4.8 running", flush=True)
+print("Nov 16 12:00:00.500 [notice] Opened Socks listener connection (ready) on 127.0.0.1:39001", flush=True)
+print("Nov 16 12:00:00.500 [notice] Opened HTTP tunnel listener connection (ready) on 127.0.0.1:39002", flush=True)
 print("Nov 16 12:00:01.000 [notice] Bootstrapped 10% (conn_done): Connected to a relay", flush=True)
 print("Nov 16 12:00:02.000 [notice] Bootstrapped 75% (enough_dirinfo): Loaded enough directory info", flush=True)
 {last}
@@ -221,3 +223,121 @@ def test_stop_interrupts_a_connection_in_progress(tmp_path, monkeypatch):
     assert not starting.is_alive()
     assert "annulée" in str(errors[0].value)
     assert not tor.running
+
+
+# ------------------------------------------- ports, configuration, Tor resté ouvert
+def test_ports_chosen_by_tor_and_own_configuration(tmp_path, monkeypatch):
+    """Tor choisit ses ports (lus dans sa sortie), avec une configuration vide à nous."""
+    import json
+    import os
+
+    record = tmp_path / "args.json"
+    install_fake_tor(tmp_path, monkeypatch, f"import json\njson.dump(sys.argv[1:], open({str(record)!r}, 'w'))\n" + STARTED)
+    tor = TorProxy()
+    tor.start()
+    try:
+        assert (tor.port, tor.http_tunnel_url) == (39001, "http://127.0.0.1:39002")
+        args = json.loads(record.read_text())
+    finally:
+        tor.stop()
+    assert args[args.index("--SocksPort") + 1] == "auto" and args[args.index("--HTTPTunnelPort") + 1] == "auto"
+    assert args[args.index("--__OwningControllerProcess") + 1] == str(os.getpid())  # s'arrête si Glane disparaît
+    torrc = args[args.index("-f") + 1]
+    assert args[args.index("--defaults-torrc") + 1] == torrc and open(torrc).read() == ""
+
+
+LEFTOVER = """import sys
+print("Nov 24 19:12:17.948 [notice] Opened Socks listener connection (ready) on 127.0.0.1:34205", flush=True)
+print("Nov 24 19:12:17.000 [warn] It looks like another Tor process is running with the same data directory.  "
+      "Waiting 5 seconds to see if it goes away.", flush=True)
+print("Nov 24 19:12:22.000 [err] No, it's still there.  Exiting.", flush=True)
+print("Nov 24 19:12:22.000 [err] Reading config failed--see warnings above.", flush=True)
+open({count!r}, "a").write("x")
+sys.exit(1)
+"""
+
+
+def test_tor_left_running_by_a_previous_session(tmp_path, monkeypatch):
+    """Dossier de données encore utilisé : on réessaie, puis un message clair (messages réels de Tor)."""
+    from app import tor_proxy
+
+    count = tmp_path / "attempts"
+    monkeypatch.setattr(tor_proxy, "LEFTOVER_ATTEMPTS", 3)
+    monkeypatch.setattr(tor_proxy, "LEFTOVER_PAUSE", 0)
+    install_fake_tor(tmp_path, monkeypatch, None, code=LEFTOVER.format(count=str(count)))
+    with pytest.raises(TorError, match="Un Tor lancé par une session précédente de Glane tourne encore"):
+        TorProxy().start()
+    assert count.read_text() == "xxx"  # trois essais
+
+
+def test_tor_error_gives_the_real_reason(tmp_path, monkeypatch):
+    code = """import sys
+print("Nov 24 19:00:00.000 [warn] Could not bind to 127.0.0.1:9050: Address already in use. Is Tor already running?", flush=True)
+print("Nov 24 19:00:00.000 [err] Reading config failed--see warnings above.", flush=True)
+sys.exit(1)
+"""
+    install_fake_tor(tmp_path, monkeypatch, None, code=code)
+    with pytest.raises(TorError, match="Could not bind to 127.0.0.1:9050") as error:
+        TorProxy().start()
+    assert "see warnings above" not in str(error.value)
+
+
+@pytest.fixture
+def real_tor():
+    from app import paths
+
+    tor = paths.find_tor()
+    if not tor:
+        pytest.skip("Tor n'est pas installé")
+    return tor
+
+
+def test_real_tor_uses_our_configuration_and_free_ports(real_tor, tmp_path):
+    """Vrai Tor : lit notre torrc vide (pas celui du système) et ouvre ses ports tout seul."""
+    import subprocess
+    import time
+
+    torrc = tmp_path / "torrc"
+    torrc.write_text("")
+    cmd = TorProxy().command(real_tor, tmp_path / "data", torrc)
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    lines = []
+    deadline = time.monotonic() + 30
+    try:
+        for line in process.stdout:
+            lines.append(line)
+            if "Opened HTTP tunnel listener connection (ready)" in line or time.monotonic() > deadline:
+                break
+    finally:
+        process.kill()
+        process.wait()
+    text = "".join(lines)
+    assert "Opened Socks listener connection (ready) on 127.0.0.1:" in text, text
+    assert "Opened HTTP tunnel listener connection (ready) on 127.0.0.1:" in text, text
+    read = [line for line in lines if "Read configuration file" in line]
+    assert read and all(str(torrc) in line for line in read), read  # jamais /etc/tor/torrc ni %APPDATA%\tor\torrc
+
+
+def test_real_tor_stops_when_glane_disappears(real_tor, tmp_path):
+    """__OwningControllerProcess : Tor s'arrête de lui-même quand le processus de Glane n'existe plus."""
+    import subprocess
+    import time
+
+    glane = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])  # joue le rôle de Glane
+    torrc = tmp_path / "torrc"
+    torrc.write_text("")
+    cmd = TorProxy().command(real_tor, tmp_path / "data", torrc)
+    cmd[cmd.index("--__OwningControllerProcess") + 1] = str(glane.pid)
+    tor = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(3)
+        assert tor.poll() is None            # Glane est là : Tor tourne
+        glane.kill()                         # Glane disparaît (plantage, arrêt forcé...)
+        glane.wait()
+        deadline = time.monotonic() + 45     # Tor vérifie environ toutes les 15 s
+        while tor.poll() is None and time.monotonic() < deadline:
+            time.sleep(1)
+        assert tor.poll() is not None, "Tor est resté ouvert après la disparition de Glane"
+    finally:
+        tor.kill()
+        glane.kill()
