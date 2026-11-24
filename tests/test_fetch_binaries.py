@@ -59,7 +59,10 @@ def github(monkeypatch):
         "tor/tor.exe": b"tor",
         "tor/tor-gencert.exe": b"gencert",
         "tor/pluggable_transports/lyrebird.exe": b"lyrebird",
+        "tor/pluggable_transports/pt_config.json": b"{}",
+        "tor/pluggable_transports/conjure-client.exe": b"conjure",
         "docs/tor.txt": b"BSD",
+        "docs/lyrebird.txt": b"BSD lyrebird",
         "data/geoip": b"geoip",
         "../evil.exe": b"evil",
     })
@@ -108,11 +111,12 @@ def test_fetch_extracts_only_what_is_needed(github, tmp_path):
     results = fetch_binaries.fetch(str(bin_dir))
     assert sorted(p.name for p in bin_dir.iterdir()) == [
         "avcodec-62.dll", "deno.exe", "ffmpeg-LICENSE.txt", "ffmpeg.exe", "ffprobe.exe",
-        "tor-LICENSE.txt", "tor.exe"]
+        "lyrebird-LICENSE.txt", "lyrebird.exe", "pt_config.json", "tor-LICENSE.txt", "tor.exe"]
     assert (bin_dir / "ffmpeg.exe").read_bytes() == b"ffmpeg"
     assert (bin_dir / "tor.exe").read_bytes() == b"tor"
+    assert (bin_dir / "lyrebird.exe").read_bytes() == b"lyrebird"   # ponts Tor ; pas conjure
     assert results["deno"] == ["deno.exe"]
-    assert results["tor"] == ["tor-LICENSE.txt", "tor.exe"]
+    assert results["tor"] == ["lyrebird-LICENSE.txt", "lyrebird.exe", "pt_config.json", "tor-LICENSE.txt", "tor.exe"]
     assert not (tmp_path / "evil.exe").exists()  # rien n'est écrit hors de bin/
 
 
@@ -143,6 +147,16 @@ def test_static_build_is_used_as_fallback(github):
     assert asset["name"] == "ffmpeg-master-latest-win64-gpl.zip"
     with pytest.raises(fetch_binaries.FetchError):
         fetch_binaries.find_asset({"assets": []}, fetch_binaries.SOURCES["ffmpeg"]["assets"])
+
+
+def test_bridges_are_required_in_the_tor_archive(github, tmp_path):
+    archive = make_tar({"tor/tor.exe": b"tor", "docs/tor.txt": b"BSD"})  # sans lyrebird ni pt_config.json
+    github["files"][TOR_BASE + TOR_NAME] = archive
+    checksums = github["files"][TOR_BASE + fetch_binaries.TOR_CHECKSUMS].decode()
+    github["files"][TOR_BASE + fetch_binaries.TOR_CHECKSUMS] = checksums.replace(
+        checksums.splitlines()[1].split()[0], hashlib.sha256(archive).hexdigest()).encode()
+    with pytest.raises(fetch_binaries.FetchError, match="lyrebird.exe, pt_config.json absent"):
+        fetch_binaries.fetch(str(tmp_path / "bin"))
 
 
 def test_wrong_tor_checksum_is_rejected(github, tmp_path):

@@ -242,7 +242,10 @@ class Controller:
             status(t("set.anon.changed"), "off")
             return
         if mode == TOR:
-            status(t("tor.on", v=ip) if ip else t("tor.on_unverified"), "on")
+            text = t("tor.on", v=ip) if ip else t("tor.on_unverified")
+            if self.network.bridge:
+                text += t("tor.via_bridge", v=t(f"bridge.{self.network.bridge}"))
+            status(text, "on")
         else:
             status(t("proxy.on", v=ip, p=describe_proxy(self.network.proxy_url)), "on")
 

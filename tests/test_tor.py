@@ -17,10 +17,13 @@ STARTED = 'print("Nov 16 12:00:03.000 [notice] Bootstrapped 100% (done): Done", 
 FAILED = 'print("Nov 16 12:00:03.000 [err] Reading config failed--see warnings above.", flush=True)\nsys.exit(1)'
 
 
-def install_fake_tor(tmp_path, monkeypatch, last):
-    """Faux tor : un script Python, lancé par un petit lanceur (.cmd sous Windows, sh ailleurs)."""
+def install_fake_tor(tmp_path, monkeypatch, last, code=None):
+    """
+    Faux tor : un script Python, lancé par un petit lanceur (.cmd sous Windows, sh ailleurs).
+    `code` remplace tout le script (sinon : progression 10 %, 75 %, puis `last`).
+    """
     script = tmp_path / "fake_tor.py"
-    script.write_text(FAKE_TOR.format(last=last))
+    script.write_text(code or FAKE_TOR.format(last=last))
     if sys.platform == "win32":
         launcher = tmp_path / "tor.cmd"
         launcher.write_text(f'@"{sys.executable}" "{script}" %*\n')
@@ -161,3 +164,37 @@ def test_download_first_reuses_the_circuit_of_the_search(tmp_path, monkeypatch, 
         assert network.proxy_for(item) != "socks5h://old:x@127.0.0.1:1"
     finally:
         tor.stop()
+
+
+STUCK = """import time
+print("Nov 16 12:00:01.000 [notice] Bootstrapped 5% (conn): Connecting to a relay", flush=True)
+print("Nov 16 12:00:31.000 [warn] Problem bootstrapping. Stuck at 5% (conn): Connecting to a relay.", flush=True)
+time.sleep(60)
+"""
+
+
+def test_tor_stuck_at_the_start_suggests_a_bridge(tmp_path, monkeypatch):
+    """Réseau qui bloque Tor : coincé à 5 %. On le dit vite, en conseillant un pont."""
+    import time
+
+    from app import tor_proxy
+
+    monkeypatch.setattr(tor_proxy, "STALLED_SECONDS", 1)
+    install_fake_tor(tmp_path, monkeypatch, None, code=STUCK)
+    started = time.monotonic()
+    with pytest.raises(TorError, match="essaie un pont"):
+        TorProxy().start()
+    assert time.monotonic() - started < 10  # pas les 2 minutes du délai normal
+
+
+def test_with_a_bridge_tor_gets_more_time(tmp_path, monkeypatch):
+    """Par un pont, la connexion peut être lente : pas d'abandon précoce, et un autre conseil."""
+    from app import tor_proxy
+
+    monkeypatch.setattr(tor_proxy, "STALLED_SECONDS", 0.5)
+    monkeypatch.setattr(tor_proxy, "BOOTSTRAP_TIMEOUT_BRIDGES", 2)
+    install_fake_tor(tmp_path, monkeypatch, None, code=STUCK)
+    options = {"bridges": ["obfs4 192.0.2.1:443 CDF2E852BF539B82BD10E27E9115A31734E378C2 cert=x iat-mode=0"],
+               "plugins": [], "cwd": None}
+    with pytest.raises(TorError, match="Essaie un autre pont"):
+        TorProxy().start(bridges=options)

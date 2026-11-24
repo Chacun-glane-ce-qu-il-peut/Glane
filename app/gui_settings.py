@@ -7,12 +7,13 @@ from customtkinter import (
     CTkSegmentedButton,
     CTkSwitch,
     CTkTabview,
+    CTkTextbox,
     CTkToplevel,
     filedialog,
     set_appearance_mode,
 )
 
-from app import paths, theme
+from app import bridges, paths, theme
 from app.i18n import t
 from app.network import PROXY, TOR
 
@@ -115,14 +116,52 @@ class SettingsDialog(CTkToplevel):
         self.proxy_result = CTkLabel(box, text="", font=theme.font(12), text_color=theme.MUTED, anchor="w",
                                      justify="left", wraplength=WIDTH - 60)
         self.proxy_result.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.build_bridges(tab)
         self.show_anon_mode(self.gui.controller.network.mode)
+
+    def build_bridges(self, tab):
+        """Pont Tor (mode Tor seulement) : pour atteindre Tor là où il est bloqué."""
+        box = self.bridge_box = CTkFrame(tab, fg_color="transparent")
+        self.add(tab, box, pady=(14, 0))
+        box.grid_columnconfigure(0, weight=1)
+        CTkLabel(box, text=t("set.bridge"), font=theme.font(13, bold=True), text_color=theme.TEXT,
+                 anchor="w").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        self.bridge_labels = {t(f"bridge.{choice}"): choice for choice in bridges.CHOICES}
+        control = CTkSegmentedButton(box, values=list(self.bridge_labels), font=theme.font(12),
+                                     command=lambda label: self.on_bridge(self.bridge_labels[label]))
+        current = self.settings.get("tor_bridges")
+        control.set(next((label for label, value in self.bridge_labels.items() if value == current),
+                         list(self.bridge_labels)[0]))
+        control.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.bridge_hint = CTkLabel(box, text="", font=theme.font(12), text_color=theme.MUTED, anchor="w",
+                                    justify="left", wraplength=WIDTH - 60)
+        self.bridge_hint.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+
+        # ponts personnalisés : lignes collées depuis bridges.torproject.org
+        custom = self.bridge_custom = CTkFrame(box, fg_color="transparent")
+        custom.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        custom.grid_columnconfigure(0, weight=1)
+        self.bridge_text = CTkTextbox(custom, height=78, corner_radius=10, border_width=1.5, wrap="none",
+                                      border_color=theme.CARD_BORDER, fg_color=theme.CARD, text_color=theme.TEXT,
+                                      font=theme.font(11))
+        self.bridge_text.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.bridge_text.insert("1.0", self.settings.get("tor_custom_bridges") or "")
+        self.bridge_text.bind("<FocusOut>", lambda event: self.save_bridges())
+        self.bridge_result = CTkLabel(custom, text="", font=theme.font(12), text_color=theme.MUTED, anchor="w",
+                                      justify="left", wraplength=WIDTH - 200)
+        self.bridge_result.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        CTkButton(custom, text=t("set.bridge.get"), width=150, height=28, corner_radius=14, font=theme.font(12),
+                  command=lambda: self.gui.controller.open_url(bridges.GET_BRIDGES_URL)).grid(
+            row=1, column=1, sticky="e", pady=(6, 0))
+        self.show_bridge(current)
 
     def build_about(self, tab):
         # --- composants externes ---
         self.section(tab, "set.components", first=True)
         components = (("ffmpeg", paths.find_ffmpeg()),
                       ("JavaScript (Deno / Node)", ", ".join(paths.find_js_runtimes()) or None),
-                      ("Tor", paths.find_tor()))
+                      ("Tor", paths.find_tor()),
+                      (t("set.bridge") + " (lyrebird)", paths.find_lyrebird()))
         for name, found in components:
             line = CTkFrame(tab, fg_color="transparent")
             self.add(tab, line, pady=1)
@@ -215,10 +254,54 @@ class SettingsDialog(CTkToplevel):
     def show_anon_mode(self, mode):
         if mode == PROXY:
             self.tor_hint.grid_remove()
+            self.bridge_box.grid_remove()
             self.proxy_box.grid()
         else:
             self.proxy_box.grid_remove()
             self.tor_hint.grid()
+            self.bridge_box.grid()
+
+    def show_bridge(self, choice):
+        self.bridge_hint.configure(text=t(f"set.bridge.hint.{choice}"))
+        if choice == bridges.CUSTOM:
+            self.bridge_custom.grid()
+            self.check_bridges()
+        else:
+            self.bridge_custom.grid_remove()
+
+    def on_bridge(self, choice):
+        self.save_bridges(notify=False)
+        if choice == self.settings.get("tor_bridges"):
+            return
+        self.settings.set("tor_bridges", choice)
+        self.show_bridge(choice)
+        self.bridges_changed()
+
+    def save_bridges(self, notify=True):
+        """Enregistre les ponts collés ; si Tor les utilisait, il faut le reconnecter."""
+        if not self.winfo_exists():
+            return
+        text = self.bridge_text.get("1.0", "end").strip()
+        if text == (self.settings.get("tor_custom_bridges") or ""):
+            return
+        self.settings.set("tor_custom_bridges", text)
+        self.check_bridges()
+        if notify and self.settings.get("tor_bridges") == bridges.CUSTOM:
+            self.bridges_changed()
+
+    def check_bridges(self):
+        """Dit combien de ponts collés sont reconnus, ou quelle ligne pose problème."""
+        try:
+            count = len(bridges.parse_lines(self.settings.get("tor_custom_bridges")))
+            self.bridge_result.configure(text=t("set.bridge.count", n=count) if count else "",
+                                         text_color=theme.SUCCESS)
+        except bridges.BridgeError as e:
+            self.bridge_result.configure(text=str(e), text_color=theme.ERROR)
+
+    def bridges_changed(self):
+        # un Tor déjà connecté garde ses anciens ponts : on le coupe pour qu'il reparte avec les nouveaux
+        if self.gui.controller.network.active == TOR:
+            self.gui.controller.anon_settings_changed()
 
     def on_anon_mode(self, mode):
         if mode == self.settings.get("anon_mode"):
@@ -251,7 +334,8 @@ class SettingsDialog(CTkToplevel):
             self.proxy_result.configure(text=message, text_color=theme.SUCCESS if ok else theme.ERROR)
 
     def close(self):
-        self.save_proxy()  # adresse tapée sans avoir quitté le champ
+        self.save_proxy()    # adresse tapée sans avoir quitté le champ
+        self.save_bridges()  # idem pour les ponts collés
         self.destroy()
 
     # ---------------------------------------------------------- onglet À propos

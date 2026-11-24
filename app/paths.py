@@ -113,6 +113,20 @@ def find_tor():
     return find_binary("tor")
 
 
+def find_lyrebird():
+    """lyrebird : déguise le trafic vers les ponts Tor (obfs4, Snowflake, meek, WebTunnel)."""
+    return find_binary("lyrebird")
+
+
+def find_pt_config():
+    """pt_config.json du Tor Project (ponts intégrés), livré dans bin/ avec tor.exe."""
+    for base in (app_dir() / "bin", resource_dir() / "bin"):
+        candidate = base / "pt_config.json"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def open_in_file_manager(path):
     """Ouvre le dossier (en sélectionnant le fichier si possible)."""
     import subprocess

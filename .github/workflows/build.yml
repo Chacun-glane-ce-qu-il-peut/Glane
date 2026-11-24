@@ -77,6 +77,55 @@ jobs:
           "$pwd\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - run: python -m pytest tests -q -rs
 
+  # TEMPORAIRE (diagnostic, à retirer avant la PR) : vraie connexion par chaque pont
+  diagnose-bridges:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install dependencies and fetch Tor
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          pip install --require-hashes -r requirements-lock.txt
+          python fetch_binaries.py --require-signature
+      - name: Connect through each bridge, like Glane does
+        env:
+          GLANE_DATA_DIR: ${{ runner.temp }}\glane-data
+        run: |
+          @'
+          import subprocess, time
+          from app import bridges
+          from app.network import Network
+          from app.settings import Settings
+          from app.tor_proxy import TorProxy
+
+          def lyrebirds():
+              out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq lyrebird.exe"], capture_output=True, text=True).stdout
+              return out.count("lyrebird.exe")
+
+          settings = Settings()
+          for choice in (bridges.SNOWFLAKE, bridges.OBFS4, bridges.MEEK, bridges.NONE):
+              settings.set("tor_bridges", choice)
+              network = Network(settings, TorProxy())
+              steps = []
+              start = time.time()
+              try:
+                  ip = network.connect(on_progress=steps.append)
+                  print(f"{choice}: connecté en {time.time() - start:.0f} s, sortie {ip}, pont {network.bridge},"
+                        f" lyrebird ouverts : {lyrebirds()}", flush=True)
+              except Exception as e:
+                  print(f"{choice}: ÉCHEC après {time.time() - start:.0f} s : {e} (progression {steps[-4:]})", flush=True)
+              finally:
+                  network.disconnect()
+              time.sleep(3)
+              print(f"    après la déconnexion, lyrebird encore ouverts : {lyrebirds()}", flush=True)
+          '@ | python -
+
   windows:
     needs: tests
     runs-on: windows-latest
@@ -101,6 +150,7 @@ jobs:
           ./bin/ffprobe.exe -version
           ./bin/deno.exe --version
           ./bin/tor.exe --version
+          ./bin/lyrebird.exe -version
       - name: Install Inno Setup
         run: |
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and
@@ -126,6 +176,8 @@ jobs:
           Check ($p.ExitCode -eq 0) "installation : code $($p.ExitCode)"
           Check (Test-Path "$app\Glane.exe") "Glane.exe absent"
           Check (Test-Path "$app\bin\tor.exe") "tor.exe absent"
+          Check (Test-Path "$app\bin\lyrebird.exe") "lyrebird.exe absent (ponts Tor)"
+          Check (Test-Path "$app\bin\pt_config.json") "pt_config.json absent (ponts Tor intégrés)"
           Check (Test-Path "$app\unins000.exe") "désinstalleur absent"
           $p = Start-Process "$app\Glane.exe" -ArgumentList '--self-test' -Wait -PassThru
           Get-Content "$env:APPDATA\Glane\glane.log"

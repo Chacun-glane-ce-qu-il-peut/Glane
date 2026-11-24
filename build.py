@@ -4,7 +4,7 @@
 #   python build.py --installer  -> en plus, dist/Glane-setup.exe (Windows, Inno Setup 6)
 #   python build.py --onefile    -> dist/Glane(.exe) (un seul fichier, démarrage plus lent)
 #
-# Si un dossier bin/ existe à la racine du projet (ffmpeg, ffprobe, deno, tor), il est
+# Si un dossier bin/ existe à la racine du projet (ffmpeg, ffprobe, deno, tor, lyrebird), il est
 # copié à côté de l'exécutable : l'utilisateur final n'a alors rien à installer.
 # `python fetch_binaries.py` remplit ce dossier ; `--require-bin` fait échouer le
 # build s'il manque un programme (utilisé pour les releases).
@@ -20,7 +20,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 NAME = "Glane"
-REQUIRED_BINARIES = ("ffmpeg", "ffprobe", "deno", "tor")
+REQUIRED_BINARIES = ("ffmpeg", "ffprobe", "deno", "tor", "lyrebird")
+REQUIRED_FILES = ("pt_config.json",)  # ponts Tor intégrés (voir app/bridges.py)
 ISCC_PATHS = (  # emplacements habituels d'Inno Setup 6 (installation pour tous / pour l'utilisateur)
     os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Inno Setup 6", "ISCC.exe"),
     os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Inno Setup 6", "ISCC.exe"),
@@ -56,8 +57,8 @@ def main():
     bin_dir = os.path.join(ROOT, "bin")
     if "--require-bin" in args:
         extension = ".exe" if sys.platform == "win32" else ""
-        missing = [name for name in REQUIRED_BINARIES
-                   if not os.path.isfile(os.path.join(bin_dir, name + extension))]
+        missing = [name for name in [n + extension for n in REQUIRED_BINARIES] + list(REQUIRED_FILES)
+                   if not os.path.isfile(os.path.join(bin_dir, name))]
         if missing:
             sys.exit(f"bin/ incomplet, il manque : {', '.join(missing)} (lance python fetch_binaries.py)")
     data = lambda source, target: ["--add-data", f"{source}{os.pathsep}{target}"]
