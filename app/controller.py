@@ -242,10 +242,7 @@ class Controller:
             status(t("set.anon.changed"), "off")
             return
         if mode == TOR:
-            text = t("tor.on", v=ip) if ip else t("tor.on_unverified")
-            if self.network.bridge:
-                text += t("tor.via_bridge", v=t(f"bridge.{self.network.bridge}"))
-            status(text, "on")
+            status(self.tor_status(ip), "on")
         else:
             status(t("proxy.on", v=ip, p=describe_proxy(self.network.proxy_url)), "on")
 
@@ -268,11 +265,21 @@ class Controller:
                 self.gui.call(report, str(e), False)
         self._thread(work)
 
+    def tor_status(self, ip):
+        """
+        « Connecté via Tor · IP de sortie : … · pont … » : le même texte à la connexion et
+        après chaque recherche (nouveau circuit, nouvelle IP de sortie, même pont).
+        """
+        text = t("tor.on", v=ip) if ip else t("tor.on_unverified")
+        if self.network.bridge:
+            text += t("tor.via_bridge", v=t(f"bridge.{self.network.bridge}"))
+        return text
+
     def _show_exit_ip(self, proxy):
         """Affiche l'IP de sortie du circuit qui vient de servir (elle change à chaque recherche)."""
         tor_ip = self.network.tor.test_tor_connexion(proxy)
         if tor_ip and self.network.active == TOR and self.network.connected:
-            self.gui.call(self.gui.set_anon_exit_ip, t("tor.on", v=tor_ip))
+            self.gui.call(self.gui.set_anon_exit_ip, self.tor_status(tor_ip))
 
     def watch_network(self):
         """Appelé régulièrement par le GUI : détecte un Tor qui s'est arrêté tout seul."""
