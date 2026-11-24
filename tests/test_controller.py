@@ -185,3 +185,18 @@ def test_private_video_stops_at_once(settings):
     attempts, checks, message = search(settings, "ERROR: [youtube] aaaaaaaaaaa: Private video. Sign in if...")
     assert attempts == 1
     assert message.startswith("Vidéo inaccessible : [youtube] aaaaaaaaaaa: Private video")
+
+
+def test_bridge_stays_shown_when_the_exit_ip_changes(settings):
+    # après une recherche, nouveau circuit, nouvelle IP de sortie : le pont reste affiché
+    network = Network(settings, FakeTor())
+    network.connect()
+    network.bridge = "obfs4"
+    gui = FakeGui()
+    controller = Controller(gui, None, None, network, None, settings, None)
+    controller._show_exit_ip("socks5h://c7:x@127.0.0.1:9050")
+    [(name, (text,))] = gui.calls
+    assert name == "set_anon_exit_ip"
+    assert text == "Connecté via Tor · IP de sortie : 185.0.0.1 · pont obfs4"
+    network.bridge = None                                   # sans pont : pas de mention
+    assert controller.tor_status("185.0.0.1") == "Connecté via Tor · IP de sortie : 185.0.0.1"
