@@ -2,7 +2,12 @@
 import hashlib
 import io
 import json
+import os
+import shutil
+import subprocess
+import sys
 import tarfile
+import tempfile
 import zipfile
 
 import pytest
@@ -65,6 +70,8 @@ def github(monkeypatch):
             f"{sha(tor_tar)}  {TOR_NAME}\n"
             f"{'2' * 64}  {TOR_NAME}.asc\n").encode(),
         TOR_BASE + TOR_NAME: tor_tar,
+        TOR_BASE + TOR_NAME + ".asc": b"signature",
+        fetch_binaries.TOR_KEY_URL: b"cle publique",
         "https://dl/ffmpeg-shared.zip": ffmpeg_zip,
         "https://dl/checksums.sha256": (f"{'0' * 64}  ffmpeg-master-latest-linux64-gpl.tar.xz\n"
                                          f"{sha(ffmpeg_zip)}  ffmpeg-master-latest-win64-gpl-shared.zip\n").encode(),
@@ -82,9 +89,18 @@ def github(monkeypatch):
             {"name": "deno-x86_64-pc-windows-msvc.zip.sha256sum",
              "browser_download_url": "https://dl/deno.zip.sha256sum"}]},
     }
+    signatures = []
+
+    def verify(data, signature, key, fingerprint, gpgv):  # vraie vérification : test_real_gpg_signature
+        signatures.append((data, signature, key, fingerprint))
+        if data != files[TOR_BASE + TOR_NAME]:
+            raise fetch_binaries.FetchError("signature GPG invalide")
+
     monkeypatch.setattr(fetch_binaries, "get_release", lambda source: releases[source["repo"]])
     monkeypatch.setattr(fetch_binaries, "http_get", lambda url, accept=None: files[url])
-    return {"files": files, "releases": releases}
+    monkeypatch.setattr(fetch_binaries, "find_gpgv", lambda: "gpgv")
+    monkeypatch.setattr(fetch_binaries, "verify_signature", verify)
+    return {"files": files, "releases": releases, "signatures": signatures}
 
 
 def test_fetch_extracts_only_what_is_needed(github, tmp_path):
@@ -146,3 +162,53 @@ def test_sha256_in_text_prefers_the_exact_file_name():
     text = f"{'a' * 64}  tor.tar.gz\n{'b' * 64}  tor.tar.gz.asc\n"
     assert fetch_binaries.sha256_in_text(text, "tor.tar.gz") == "a" * 64
     assert fetch_binaries.sha256_in_text(text, "autre.tar.gz") is None
+
+
+
+def test_tor_signature_is_checked_with_the_tor_project_key(github, tmp_path):
+    fetch_binaries.fetch(str(tmp_path / "bin"))
+    [(data, signature, key, fingerprint)] = github["signatures"]
+    assert (signature, key) == (b"signature", b"cle publique")
+    assert fingerprint == "EF6E286DDA85EA2A4BA7DE684E2C6E8793298290"
+
+
+def test_without_gpgv_the_signature_is_required_only_when_asked(github, tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch_binaries, "find_gpgv", lambda: None)
+    with pytest.raises(fetch_binaries.FetchError, match="gpgv introuvable"):
+        fetch_binaries.fetch(str(tmp_path / "bin"), require_signature=True)   # workflow
+    fetch_binaries.fetch(str(tmp_path / "bin2"))                               # sur un PC : avertissement
+    assert (tmp_path / "bin2" / "tor.exe").is_file() and not github["signatures"]
+
+
+@pytest.fixture
+def gpg_key():
+    """Vraie clé GPG jetable : (empreinte, clé publique, fonction qui signe)."""
+    if sys.platform == "win32" or not (shutil.which("gpg") and shutil.which("gpgv")):
+        pytest.skip("gpg / gpgv indisponibles (sous Windows, le workflow vérifie le vrai Tor)")
+    home = tempfile.mkdtemp(prefix="g")  # chemin court : gpg-agent y crée sa socket
+    env = dict(os.environ, GNUPGHOME=home)
+    gpg = lambda *args, **kwargs: subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback",
+                                                  "--passphrase", "", *args], env=env, check=True,
+                                                 capture_output=True, **kwargs).stdout
+    try:
+        gpg("--quick-gen-key", "Test Glane <test@example.org>", "ed25519", "sign", "never")
+        fingerprint = [line.split(":")[9] for line in gpg("--with-colons", "--list-keys").decode().splitlines()
+                       if line.startswith("fpr:")][0]
+        yield fingerprint, gpg("--export"), lambda data: gpg("--detach-sign", "--armor", input=data)
+    finally:
+        subprocess.run(["gpgconf", "--kill", "gpg-agent"], env=env, capture_output=True)
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_real_gpg_signature(gpg_key):
+    fingerprint, key, sign = gpg_key
+    gpgv = fetch_binaries.find_gpgv()
+    data = b"tor expert bundle"
+    signature = sign(data)
+    fetch_binaries.verify_signature(data, signature, key, fingerprint, gpgv)    # bonne signature
+    with pytest.raises(fetch_binaries.FetchError, match="signature GPG invalide"):
+        fetch_binaries.verify_signature(b"autre chose", signature, key, fingerprint, gpgv)  # fichier modifié
+    with pytest.raises(fetch_binaries.FetchError, match="signature GPG invalide"):
+        fetch_binaries.verify_signature(data, signature, key, fetch_binaries.TOR_SIGNING_KEY, gpgv)  # autre clé
+    with pytest.raises(fetch_binaries.FetchError, match="signature GPG invalide"):
+        fetch_binaries.verify_signature(data, b"pas une signature", key, fingerprint, gpgv)

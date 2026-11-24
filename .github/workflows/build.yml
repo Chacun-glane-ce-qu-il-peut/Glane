@@ -73,13 +73,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          python fetch_binaries.py
+          python fetch_binaries.py --require-signature
           "$pwd\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      - name: Locate GnuPG (Windows, temporary diagnostic)
-        if: runner.os == 'Windows'
-        run: |
-          Get-Command gpgv, gpg -ErrorAction SilentlyContinue | Format-Table -AutoSize Name, Source
-          Get-ChildItem "C:\Program Files\Git\usr\bin\gpg*" -ErrorAction SilentlyContinue | Select-Object Name
       - run: python -m pytest tests -q -rs
 
   windows:
@@ -95,10 +90,11 @@ jobs:
         run: |
           pip install --require-hashes -r requirements-lock.txt
           pip install --upgrade "yt-dlp[default]"
+      # empreintes de tout, plus la signature GPG de Tor (gpgv, livré avec Git pour Windows)
       - name: Fetch ffmpeg, Deno and Tor
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python fetch_binaries.py
+        run: python fetch_binaries.py --require-signature
       - name: Check the bundled programs run
         run: |
           ./bin/ffmpeg.exe -version

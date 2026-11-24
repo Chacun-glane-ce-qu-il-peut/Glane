@@ -110,7 +110,8 @@ python build.py --installer
 a besoin : **ffmpeg** et **ffprobe** ([yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds)),
 **Deno** ([denoland/deno](https://github.com/denoland/deno)) et **Tor**
 ([Tor Expert Bundle](https://www.torproject.org/download/tor/)), en vérifiant l'empreinte SHA-256
-publiée avec chacun. `build.py` crée ensuite `dist/Glane/` avec PyInstaller et copie `bin/` à
+publiée avec chacun, et pour Tor sa signature GPG par le Tor Project (avec `gpgv`, livré avec Git
+pour Windows ; `--require-signature` la rend obligatoire, ce que fait le workflow). `build.py` crée ensuite `dist/Glane/` avec PyInstaller et copie `bin/` à
 côté de l'exécutable : l'utilisateur final n'a rien à installer. Avec `--installer`, il construit
 aussi `dist/Glane-setup.exe` avec [Inno Setup 6](https://jrsoftware.org/isinfo.php) (script :
 `installer/glane.iss`). Sans `--installer`, `--onefile` donne un fichier unique, plus lent à
