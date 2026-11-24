@@ -30,6 +30,10 @@ log = logging.getLogger(__name__)
 TEMP_DIR_NAME = ".glane-tmp"
 LEGACY_TEMP_DIR_NAME = ".webviddl-tmp"  # ancien nom : fichiers partiels des téléchargements en pause
 OUTPUT_TEMPLATE = "%(title).150B.%(ext)s"
+# La vidéo existe-t-elle ? Mesuré via Tor (workflow de diagnostic, novembre 2026) : la
+# miniature répond 404 pour une vidéo inexistante et 200 sinon, quelle que soit la sortie
+# Tor ; oEmbed refuse la plupart des sorties Tor (403) et répond 400 pour une vidéo inexistante.
+YOUTUBE_THUMBNAIL = "https://i.ytimg.com/vi/{id}/default.jpg"
 YOUTUBE_OEMBED = "https://www.youtube.com/oembed?"
 
 # nom du post-processeur yt-dlp -> étape affichée dans la file
@@ -83,14 +87,16 @@ ERROR_KINDS = (
     # la vidéo existe, mais personne ne peut la voir ainsi, quel que soit le circuit
     ("unavailable", r"Private video|removed by the uploader|has been terminated|copyright claim"
                     r"|members-only|Join this channel|Premium members|confirm your age|live event will begin"),
-    # « Video unavailable » de YouTube : vidéo inexistante... ou sortie Tor refusée
-    ("youtube_unavailable", r"\[youtube\] (?P<id>[0-9A-Za-z_-]{11}): Video unavailable"),
+    # « This video is unavailable » de YouTube : vidéo inexistante... ou sortie Tor refusée
+    ("youtube_unavailable", r"\[youtube\] [0-9A-Za-z_-]{11}: (Video|This video is) unavailable"),
     # site introuvable : faute de frappe dans l'adresse... ou sortie Tor en panne
     ("unreachable", r"Failed to resolve|Name or service not known|getaddrinfo failed"
                     r"|nodename nor servname|host unreachable"),
 )
 # erreurs pour lesquelles un autre circuit Tor ne changera rien
 PERMANENT_ERRORS = ("bad_link", "not_found", "unavailable")
+# identifiant de la vidéo dans les erreurs de yt-dlp pour YouTube : "[youtube] <id>: ..."
+YOUTUBE_ERROR_ID = r"\[youtube\] ([0-9A-Za-z_-]{11}):"
 
 
 def classify_error(text):
@@ -98,12 +104,15 @@ def classify_error(text):
     Nature d'une erreur de yt-dlp : (kind, video_id). kind vaut l'un des noms de
     ERROR_KINDS, ou None pour les autres erreurs, souvent une sortie Tor refusée
     ("Sign in to confirm you're not a bot", 403, 429...) : là, un autre circuit peut marcher.
+    video_id : identifiant YouTube si l'erreur vient de YouTube, quelle qu'elle soit (via
+    Tor, YouTube peut répondre « robot » avant même de dire que la vidéo n'existe pas).
     """
+    match = re.search(YOUTUBE_ERROR_ID, text)
+    video_id = match.group(1) if match else None
     for kind, pattern in ERROR_KINDS:
-        match = re.search(pattern, text, re.IGNORECASE)
-        if match:
-            return kind, match.groupdict().get("id")
-    return None, None
+        if re.search(pattern, text, re.IGNORECASE):
+            return kind, video_id
+    return None, video_id
 
 
 def failure(error):
@@ -439,20 +448,21 @@ class Downloader:
     def youtube_video_exists(self, video_id, proxy=None):
         """
         Demande à YouTube si la vidéo existe : True / False, ou None si on ne sait pas.
-        oEmbed (la petite API d'intégration de YouTube) répond 404 pour une vidéo qui
-        n'existe pas, et reste souvent accessible quand la page de la vidéo refuse la
-        sortie Tor. Passe par `proxy`, comme la recherche : jamais en direct si elle passait par Tor.
+        D'abord sa miniature (serveur d'images de YouTube, qui ne filtre pas les sorties
+        Tor), puis oEmbed (petite API d'intégration) si la miniature ne répond pas.
+        Passe par `proxy`, comme la recherche : jamais en direct si elle passait par Tor.
         """
-        url = YOUTUBE_OEMBED + urllib.parse.urlencode(
+        oembed = YOUTUBE_OEMBED + urllib.parse.urlencode(
             {"format": "json", "url": f"https://www.youtube.com/watch?v={video_id}"})
-        try:
-            net.http_get_json(url, proxy=proxy, timeout=15)
-            return True
-        except net.NetError as e:
-            if "HTTP Error 404" in str(e):
-                return False
-            log.info("oEmbed sans réponse pour %s : %s", video_id, e)
-            return None
+        for url, missing in ((YOUTUBE_THUMBNAIL.format(id=video_id), ("404",)), (oembed, ("400", "404"))):
+            try:
+                net.http_get(url, proxy=proxy, timeout=15, max_bytes=1024 * 1024)
+                return True
+            except net.NetError as e:
+                if any(f"HTTP Error {code}" in str(e) for code in missing):
+                    return False
+                log.info("Pas de réponse nette de %s pour %s : %s", url.split("/")[2], video_id, e)
+        return None
 
     def simulate(self, info, spec):
         """

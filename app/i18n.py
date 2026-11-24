@@ -134,6 +134,10 @@ STRINGS = {
                      "video or a playlist."),
     "err.not_found": ("Cette vidéo (ou cette page) n'existe pas ou plus : vérifie le lien.",
                       "This video (or page) does not exist or no longer exists: check the link."),
+    "err.tor_youtube_refused": ("La vidéo semble exister, mais YouTube a refusé les {n} sorties Tor essayées. "
+                                "Réessaie dans un moment, ou sans Tor.",
+                                "The video seems to exist, but YouTube refused the {n} Tor exits tried. "
+                                "Try again later, or without Tor."),
     "err.unavailable": ("Vidéo inaccessible : {v}", "Video not accessible: {v}"),
     "err.unreachable": ("Site introuvable : vérifie l'adresse du lien.", "Site not found: check the link's address."),
     "err.proxy_off": ("Ton proxy n'est pas connecté. Active-le puis réessaie (ce téléchargement a été demandé via le proxy).",

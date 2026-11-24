@@ -21,6 +21,7 @@ from app.downloader import DownloadFailed, Downloader, classify_error, explain
     ("[youtube] dQw4w9WgXcQ: Sign in to confirm your age. This video may be inappropriate for some users.",
      "unavailable"),
     ("[youtube] dQw4w9WgXcQ: Video unavailable. This content isn’t available.", "youtube_unavailable"),
+    ("[youtube] aaaaaaaaaaa: This video is unavailable", "youtube_unavailable"),  # relevé via Tor
     ("[generic] video: Unable to download webpage: HTTPConnection(host='exmaple.org', port=80): "
      "Failed to resolve 'exmaple.org' ([Errno -2] Name or service not known)", "unreachable"),
     ("[generic] video: Unable to download webpage: [WinError 11001] getaddrinfo failed", "unreachable"),
@@ -38,6 +39,9 @@ def test_classify_error(message, kind):
 
 def test_youtube_video_id_is_kept():
     assert classify_error("[youtube] dQw4w9WgXcQ: Video unavailable")[1] == "dQw4w9WgXcQ"
+    # quelle que soit l'erreur de YouTube (via Tor : « robot », 429...)
+    assert classify_error("[youtube] dQw4w9WgXcQ: Sign in to confirm you’re not a bot")[1] == "dQw4w9WgXcQ"
+    assert classify_error("[generic] x: Unable to download webpage: HTTP Error 403")[1] is None
 
 
 def test_explain_wrong_links_in_plain_words():
@@ -71,3 +75,49 @@ def test_text_that_is_not_a_link(settings):
     with pytest.raises(DownloadFailed) as error:
         Downloader(settings).get_infos("abc")
     assert error.value.kind == "bad_link"
+
+
+# ------------------------------------------- la vidéo YouTube existe-t-elle ?
+@pytest.fixture
+def youtube(monkeypatch):
+    """
+    Faux YouTube local qui répond comme le vrai via Tor (workflow de diagnostic,
+    novembre 2026) : miniature 404 si la vidéo n'existe pas ; oEmbed 400 dans ce cas,
+    403 quand il refuse la sortie Tor. `answers[(service, id)]` : code HTTP à renvoyer.
+    """
+    import app.downloader as downloader_module
+
+    answers = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            service = "thumbnail" if self.path.startswith("/vi/") else "oembed"
+            video_id = self.path.split("/")[2] if service == "thumbnail" else self.path.split("%3D")[-1]
+            code = answers.get((service, video_id), 200)
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(b"{}" if code == 200 else b"")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    monkeypatch.setattr(downloader_module, "YOUTUBE_THUMBNAIL", base + "/vi/{id}/default.jpg")
+    monkeypatch.setattr(downloader_module, "YOUTUBE_OEMBED", base + "/oembed?")
+    yield answers
+    server.shutdown()
+
+
+@pytest.mark.parametrize("thumbnail, oembed, expected", [
+    (200, 403, True),    # la miniature suffit : vidéo réelle
+    (404, 403, False),   # miniature absente : la vidéo n'existe pas
+    (500, 400, False),   # miniature sans réponse nette : oEmbed dit « n'existe pas »
+    (500, 200, True),
+    (500, 403, None),    # personne ne sait : on continue d'essayer d'autres circuits
+])
+def test_youtube_video_exists(settings, youtube, thumbnail, oembed, expected):
+    youtube[("thumbnail", "aaaaaaaaaaa")] = thumbnail
+    youtube[("oembed", "aaaaaaaaaaa")] = oembed
+    assert Downloader(settings).youtube_video_exists("aaaaaaaaaaa") is expected

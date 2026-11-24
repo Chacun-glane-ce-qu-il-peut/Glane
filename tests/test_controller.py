@@ -77,10 +77,14 @@ def test_new_search_replaces_the_previous_one(settings):
 
 # ------------------------------------------------- lien faux ou sortie Tor refusée
 class FailingDownloader:
-    """Chaque recherche échoue avec la même erreur ; `exists` : réponse de YouTube (oEmbed)."""
+    """
+    Chaque recherche échoue avec la même erreur. `exists` : réponse de YouTube à « la vidéo
+    existe-t-elle ? » (True / False / None), ou liste de réponses successives.
+    """
 
     def __init__(self, error, exists=None):
         self.error = error
+        self.answers = list(exists) if isinstance(exists, list) else None
         self.exists = exists
         self.attempts = 0
         self.checks = []
@@ -91,7 +95,7 @@ class FailingDownloader:
 
     def youtube_video_exists(self, video_id, proxy):
         self.checks.append((video_id, proxy))
-        return self.exists
+        return self.answers.pop(0) if self.answers is not None else self.exists
 
 
 def search(settings, error, exists=None):
@@ -134,13 +138,40 @@ def test_youtube_video_that_does_not_exist(settings):
 def test_youtube_refusing_the_tor_exit_is_retried(settings):
     attempts, checks, message = search(settings, "ERROR: [youtube] aaaaaaaaaaa: Video unavailable", exists=True)
     assert attempts == 12                                 # la vidéo existe : c'est la sortie Tor
-    assert len(checks) == 1                               # une seule vérification
-    assert "12 circuits" in message
+    assert len(checks) == 1                               # réponse nette : plus besoin de redemander
+    assert message.startswith("La vidéo semble exister, mais YouTube a refusé les 12 sorties Tor")
+
+
+def test_message_seen_through_tor_for_a_video_that_does_not_exist(settings):
+    # message réel, relevé via Tor (workflow de diagnostic, novembre 2026)
+    attempts, checks, message = search(settings, "ERROR: [youtube] aaaaaaaaaaa: This video is unavailable",
+                                       exists=False)
+    assert attempts == 1
+    assert checks == [("aaaaaaaaaaa", "socks5h://c2:x@127.0.0.1:9050")]  # par un autre circuit Tor
+    assert "n'existe pas" in message
+
+
+def test_bot_check_on_a_video_that_does_not_exist(settings):
+    # via Tor, YouTube répond « robot » avant même de dire que la vidéo n'existe pas
+    attempts, checks, message = search(
+        settings, "ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you’re not a bot. Use --cookies-from-browser",
+        exists=False)
+    assert attempts == 1
+    assert "n'existe pas" in message
+
+
+def test_youtube_check_is_asked_again_until_the_answer_is_clear(settings):
+    attempts, checks, message = search(settings, "ERROR: [youtube] aaaaaaaaaaa: Video unavailable",
+                                       exists=[None, None, False])
+    assert attempts == 3                                  # 2 réponses incertaines, puis « n'existe pas »
+    assert len({proxy for _, proxy in checks}) == 3       # chaque fois par un nouveau circuit Tor
+    assert "n'existe pas" in message
 
 
 def test_youtube_check_without_answer_keeps_retrying(settings):
     attempts, checks, message = search(settings, "ERROR: [youtube] aaaaaaaaaaa: Video unavailable", exists=None)
     assert attempts == 12
+    assert "12 circuits" in message                       # on ne sait pas : message d'avant
 
 
 def test_unknown_site_is_confirmed_by_a_second_circuit(settings):
