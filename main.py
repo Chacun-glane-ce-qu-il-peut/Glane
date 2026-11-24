@@ -84,8 +84,8 @@ def main():
     i18n.set_language(settings.get("language"))
 
     formatter = Formatter()
-    downloader = Downloader(settings)
     network = Network(settings, TorProxy())
+    downloader = Downloader(settings, ffmpeg_proxy_for=network.ffmpeg_proxy)
     gui = GUI(settings, formatter)
     controller = Controller(gui, downloader, formatter, network, None, settings, updater.Updater(settings))
     controller.queue = DownloadQueue(downloader, controller.proxy_for,

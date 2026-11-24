@@ -7,7 +7,7 @@
 import logging
 from urllib.parse import urlsplit
 
-from app import bridges, net
+from app import bridges, downloader, net
 from app.downloader import DownloadFailed
 from app.i18n import t
 
@@ -150,6 +150,16 @@ class Network:
         if self.active == PROXY:
             return PROXY, [lambda: self.proxy_url]
         return None, [lambda: None]
+
+    def ffmpeg_proxy(self, proxy):
+        """
+        Proxy HTTP à imposer à ffmpeg quand yt-dlp lui confie un téléchargement : pour un
+        circuit de notre Tor, son tunnel HTTP (ffmpeg ignore les proxys SOCKS et irait en
+        direct). Voir downloader.ffmpeg_proxy pour les autres cas.
+        """
+        own_tor = bool(proxy) and self.tor.running and (
+            proxy == self.tor.proxy_url or proxy.endswith(f"@127.0.0.1:{self.tor.port}"))
+        return downloader.ffmpeg_proxy(proxy, self.tor.http_tunnel_url if own_tor else None)
 
     def proxy_for(self, item):
         """Proxy d'un élément de la file (lève DownloadFailed si sa connexion n'est plus là)."""

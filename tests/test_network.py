@@ -20,6 +20,10 @@ class FakeTor:
     def proxy_url(self):
         return "socks5h://127.0.0.1:9050" if self.running else None
 
+    @property
+    def http_tunnel_url(self):
+        return "http://127.0.0.1:9080" if self.running else None
+
     def start(self, on_progress=None, bridges=None):
         self.running = True
         self.bridges = bridges
