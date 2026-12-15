@@ -1,6 +1,6 @@
 {
   "app_name": "Glane",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "github_repo": "Chacun-glane-ce-qu-il-peut/Glane",
   "defaults": {
     "language": "auto",
