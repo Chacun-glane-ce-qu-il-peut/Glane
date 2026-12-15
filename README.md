@@ -165,6 +165,10 @@ python -m pytest tests
 Les tests de téléchargement génèrent de petites vidéos avec ffmpeg et les servent depuis un serveur
 HTTP local : ils vérifient fusion, conversions, pause / reprise et coupures réseau sans Internet.
 
+Les tests qui lancent le vrai Tor (sans jamais contacter le réseau Tor) ne tournent qu'en local, si
+Tor est installé : le workflow ne lance jamais Tor sur les machines de GitHub, il le télécharge
+seulement pour le livrer dans l'installeur (`tests/test_ci.py` y veille).
+
 ### Organisation du code
 
 | Fichier                | Rôle                                                                        |
@@ -284,3 +288,7 @@ themselves.
 ```bash
 python -m pytest tests
 ```
+
+Tests that start the real Tor (never contacting the Tor network) only run locally, when Tor is
+installed: the workflow never starts Tor on GitHub's machines, it only downloads it to ship it in
+the installer (checked by `tests/test_ci.py`).

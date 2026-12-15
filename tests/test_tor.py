@@ -1,4 +1,5 @@
 # Tests de TorProxy avec un faux programme tor (script qui imite ses messages)
+import os
 import stat
 import sys
 
@@ -286,14 +287,16 @@ sys.exit(1)
 def real_tor():
     from app import paths
 
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        pytest.skip("pas de vrai Tor sur les machines de GitHub : ces tests tournent sur ton PC")
     tor = paths.find_tor()
     if not tor:
         pytest.skip("Tor n'est pas installé")
     return tor
 
 
-# Les tests avec le vrai Tor ne contactent jamais le réseau Tor (DisableNetwork) : ils
-# tournent aussi sur les machines de GitHub, qui n'ont pas à servir de clients Tor.
+# Les tests avec le vrai Tor ne tournent que sur ton PC, jamais sur les machines de GitHub
+# (voir .github/workflows/build.yml). Même là, ils ne contactent pas le réseau Tor.
 OFFLINE = ["--DisableNetwork", "1"]
 
 

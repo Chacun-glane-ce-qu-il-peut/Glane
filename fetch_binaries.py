@@ -11,6 +11,8 @@
 #
 #   python fetch_binaries.py                      (signature de Tor vérifiée si gpgv est là)
 #   python fetch_binaries.py --require-signature  (gpgv obligatoire : utilisé par le workflow)
+#   python fetch_binaries.py --no-tor             (sans Tor : pour les tests sur les machines de
+#                                                  GitHub, qui ne lancent jamais Tor)
 #
 # build.py copie ensuite bin/ à côté de l'exécutable : l'utilisateur final n'a rien
 # à installer. Chaque archive est vérifiée avec l'empreinte SHA-256 publiée avec elle
@@ -270,7 +272,8 @@ def fetch_tor(bin_dir, require_signature=False):
     return files
 
 
-def fetch(bin_dir=BIN_DIR, require_signature=False):
+def fetch(bin_dir=BIN_DIR, require_signature=False, tor=True):
+    """ffmpeg, Deno et, sauf avec `tor=False`, Tor (voir l'en-tête du fichier)."""
     results = {}
     for name, wanted in (("ffmpeg", wanted_ffmpeg), ("deno", wanted_deno)):
         source = SOURCES[name]
@@ -282,20 +285,22 @@ def fetch(bin_dir=BIN_DIR, require_signature=False):
             raise FetchError(f"rien à extraire de {asset['name']}")
         print(f"  {release.get('tag_name')} : {', '.join(files)}")
         results[name] = files
-    results["tor"] = fetch_tor(bin_dir, require_signature)
-    for required in ("ffmpeg.exe", "ffprobe.exe", "deno.exe", *TOR_FILES):
+    if tor:
+        results["tor"] = fetch_tor(bin_dir, require_signature)
+    for required in ("ffmpeg.exe", "ffprobe.exe", "deno.exe", *(TOR_FILES if tor else ())):
         if not os.path.isfile(os.path.join(bin_dir, required)):
             raise FetchError(f"{required} manquant après extraction")
     return results
 
 
 def main():
-    if sys.platform != "win32" and "--force" not in sys.argv[1:]:
+    args = sys.argv[1:]
+    if sys.platform != "win32" and "--force" not in args:
         print("Ce script télécharge les programmes Windows (x64). Sous Linux / macOS, installe ffmpeg, "
               "deno et tor avec le gestionnaire de paquets. (--force pour télécharger quand même.)")
         return 0
     try:
-        fetch(require_signature="--require-signature" in sys.argv[1:])
+        fetch(require_signature="--require-signature" in args, tor="--no-tor" not in args)
     except FetchError as e:
         print(f"Échec : {e}", file=sys.stderr)
         return 1
