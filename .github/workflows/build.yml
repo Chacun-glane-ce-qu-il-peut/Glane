@@ -11,6 +11,8 @@
 # en novembre 2026, très probablement à cause de tests qui le lançaient ici. Tor y est
 # seulement téléchargé (empreinte et signature GPG vérifiées) pour être livré dans
 # l'installeur ; les tests avec le vrai Tor tournent sur ton PC. tests/test_ci.py y veille.
+# Les tests n'utilisent jamais Internet (tests/conftest.py bloque toute connexion vers
+# l'extérieur) : ces machines ne servent qu'à tester, construire et publier Glane.
 name: Build
 
 on:

@@ -1,6 +1,7 @@
 # Les machines de GitHub ne lancent jamais Tor (voir l'en-tête de .github/workflows/build.yml) :
 # en novembre 2026, GitHub a bloqué l'organisation, très probablement à cause de tests qui le
 # lançaient sur ses machines. Les tests avec le vrai Tor tournent sur ton PC.
+# Et aucun test n'utilise Internet (garde-fou no_internet de tests/conftest.py).
 import re
 from pathlib import Path
 
@@ -43,6 +44,24 @@ def test_ci_never_installs_or_runs_tor():
 ])
 def test_the_check_sees_tor(line):
     assert tor_in_ci(line)
+
+
+def test_tests_never_reach_the_internet(no_internet):
+    """Garde-fou de tests/conftest.py : rien ne sort de la machine pendant les tests."""
+    import socket
+
+    with socket.socket() as sock, pytest.raises(ConnectionRefusedError, match="test sans Internet"):
+        sock.connect(("192.0.2.1", 443))                 # adresse réservée à la documentation
+    with pytest.raises(socket.gaierror, match="test sans Internet"):
+        socket.getaddrinfo("www.youtube.com", 443)
+    with pytest.raises(OSError, match="test sans Internet"):
+        socket.create_connection(("pypi.org", 443), timeout=1)
+    assert no_internet == ["192.0.2.1", "www.youtube.com", "pypi.org"]
+    no_internet.clear()                                  # tentatives voulues : c'est ce qu'on vérifie
+    with socket.socket() as server:                       # la machine elle-même reste joignable
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        socket.create_connection(server.getsockname(), timeout=2).close()
 
 
 @pytest.mark.parametrize("line", [
