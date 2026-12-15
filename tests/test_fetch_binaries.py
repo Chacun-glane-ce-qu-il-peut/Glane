@@ -120,6 +120,31 @@ def test_fetch_extracts_only_what_is_needed(github, tmp_path):
     assert not (tmp_path / "evil.exe").exists()  # rien n'est écrit hors de bin/
 
 
+def test_without_tor_nothing_comes_from_the_tor_project(github, tmp_path, monkeypatch):
+    """--no-tor (tests sur les machines de GitHub) : ni téléchargement ni fichier de Tor."""
+    urls = []
+    monkeypatch.setattr(fetch_binaries, "http_get", lambda url, accept=None: urls.append(url) or github["files"][url])
+    bin_dir = tmp_path / "bin"
+    results = fetch_binaries.fetch(str(bin_dir), tor=False)
+    assert sorted(results) == ["deno", "ffmpeg"]
+    assert urls and not [url for url in urls if "torproject.org" in url]
+    assert sorted(p.name for p in bin_dir.iterdir()) == [
+        "avcodec-62.dll", "deno.exe", "ffmpeg-LICENSE.txt", "ffmpeg.exe", "ffprobe.exe"]
+
+
+@pytest.mark.parametrize("args, expected", [
+    ([], {"require_signature": False, "tor": True}),
+    (["--require-signature"], {"require_signature": True, "tor": True}),   # build de l'installeur
+    (["--no-tor"], {"require_signature": False, "tor": False}),            # tests du workflow
+])
+def test_command_line(monkeypatch, args, expected):
+    calls = []
+    monkeypatch.setattr(fetch_binaries, "fetch", lambda **options: calls.append(options) or {})
+    monkeypatch.setattr(sys, "argv", ["fetch_binaries.py", "--force", *args])
+    assert fetch_binaries.main() == 0
+    assert calls == [expected]
+
+
 def test_github_digest_is_used_when_present(github, tmp_path):
     asset = github["releases"]["denoland/deno"]["assets"][0]
     asset["digest"] = "sha256:" + hashlib.sha256(github["files"]["https://dl/deno.zip"]).hexdigest()

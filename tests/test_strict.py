@@ -79,7 +79,8 @@ def test_update_check_waits_for_the_connection(strict):
     assert controller.updates_waiting and updater.checked == []
     controller._switch_anon(True)                        # l'utilisateur active Tor
     assert updater.done.wait(5)
-    assert updater.checked == ["socks5h://127.0.0.1:9050"]  # vérifié par Tor
+    [proxy] = updater.checked
+    assert proxy.startswith("socks5h://") and proxy.endswith("@127.0.0.1:9050")  # vérifié par un circuit Tor
     assert not controller.updates_waiting
 
 

@@ -15,6 +15,9 @@ from app.queue_manager import DownloadItem
 log = logging.getLogger(__name__)
 
 THUMBNAIL_CACHE_SIZE = 400
+# Via Tor, GitHub et PyPI refusent ou limitent certaines sorties (partagées par beaucoup
+# d'utilisateurs) : une vérification de mise à jour essaie jusqu'à ce nombre de circuits.
+UPDATE_ATTEMPTS = 3
 
 
 class SearchCancelled(Exception):
@@ -323,11 +326,31 @@ class Controller:
         self.updates_waiting = False
         self._thread(self._check_updates, manual, report)
 
-    def _check_updates(self, manual, report):
+    def _update_routes(self):
+        """Proxys à essayer pour les mises à jour : via Tor, un nouveau circuit (une autre sortie) à chaque essai."""
+        if self.network.active == TOR and self.network.tor.running:
+            return [self.network.tor.new_circuit_url for _ in range(UPDATE_ATTEMPTS)]
         proxy = self.network.current()
+        return [lambda: proxy]
+
+    @staticmethod
+    def _first_route_that_works(action, routes):
+        """(action(proxy), proxy) pour le premier proxy qui marche ; sinon relève la dernière erreur."""
+        error = None
+        for route in routes:
+            proxy = route()
+            try:
+                return action(proxy), proxy
+            except (NetError, OSError) as e:
+                error = e
+                log.info("Mise à jour : échec par ce circuit (%s), essai suivant", e)
+        raise error
+
+    def _check_updates(self, manual, report):
+        routes = self._update_routes()
         messages, ok = [], True
         try:
-            app_update = self.updater.check_app(proxy)
+            app_update, proxy = self._first_route_that_works(self.updater.check_app, routes)
             if app_update and self.ready_update and self.ready_update["version"] == app_update["version"]:
                 messages.append(t("upd.app_ready", v=app_update["version"]))  # déjà téléchargée
             elif app_update and self.updater.can_self_update(app_update):
@@ -342,10 +365,12 @@ class Controller:
             messages.append(t("upd.failed", v=e))
             ok = False
         try:
-            version = self.updater.check_ytdlp(proxy)
+            version, proxy = self._first_route_that_works(self.updater.check_ytdlp, routes)
             if version:
                 self.gui.call(self.gui.show_notice, t("upd.ytdlp_downloading", v=version), 0)
-                self.updater.install_ytdlp(version, proxy)
+                # d'abord par la sortie qui vient de marcher avec PyPI, puis d'autres
+                self._first_route_that_works(lambda p: self.updater.install_ytdlp(version, p),
+                                             [lambda: proxy, *routes])
                 self.gui.call(self.gui.show_notice, t("upd.ytdlp_done", v=version), 20000)
                 messages.append(t("upd.ytdlp_done", v=version))
         except (NetError, OSError) as e:
@@ -378,7 +403,10 @@ class Controller:
 
         try:
             self.gui.call(self.gui.show_notice, t("upd.app_downloading", v=version), 0)
-            path = self.updater.download_installer(update, proxy, on_progress=progress)
+            # par la sortie qui a marché pour la vérification, puis d'autres si besoin (Tor)
+            routes = [lambda: proxy, *self._update_routes()[1:]]
+            path, _ = self._first_route_that_works(
+                lambda p: self.updater.download_installer(update, p, on_progress=progress), routes)
         except (NetError, OSError) as e:
             log.warning("Téléchargement de Glane %s impossible : %s", version, e)
             self.gui.call(self.gui.clear_notice)

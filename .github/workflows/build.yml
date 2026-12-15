@@ -6,6 +6,13 @@
 # - à chaque tag "v*" poussé à la main (ex : v1.2.0) : publie aussi la release.
 # Les appli installées détectent la release, téléchargent Glane-setup.exe et se
 # mettent à jour toutes seules.
+#
+# Les machines de GitHub ne lancent jamais Tor : sa détection d'abus a bloqué l'organisation
+# en novembre 2026, très probablement à cause de tests qui le lançaient ici. Tor y est
+# seulement téléchargé (empreinte et signature GPG vérifiées) pour être livré dans
+# l'installeur ; les tests avec le vrai Tor tournent sur ton PC. tests/test_ci.py y veille.
+# Les tests n'utilisent jamais Internet (tests/conftest.py bloque toute connexion vers
+# l'extérieur) : ces machines ne servent qu'à tester, construire et publier Glane.
 name: Build
 
 on:
@@ -59,22 +66,23 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - name: Install ffmpeg and Tor (Ubuntu)
+      # pas le paquet tor : installé, il démarre un Tor qui se connecte au réseau Tor
+      - name: Install ffmpeg (Ubuntu)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg tor
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       # versions exactes et empreintes vérifiées (requirements-lock.txt), sauf yt-dlp :
       # l'appli le met à jour toute seule, autant tester et livrer le dernier
       - name: Install dependencies
         run: |
           pip install --require-hashes -r requirements-lock.txt
           pip install --upgrade "yt-dlp[default]" pytest
-      # sous Windows, les tests utilisent le ffmpeg (et Deno, Tor) que l'appli livre
-      - name: Fetch ffmpeg, Deno and Tor (Windows)
+      # sous Windows, les tests utilisent le ffmpeg (et Deno) que l'appli livre ; pas Tor
+      - name: Fetch ffmpeg and Deno (Windows)
         if: runner.os == 'Windows'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          python fetch_binaries.py --require-signature
+          python fetch_binaries.py --no-tor
           "$pwd\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - run: python -m pytest tests -q -rs
 
@@ -98,13 +106,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python fetch_binaries.py --require-signature
+      # Tor et lyrebird ne sont pas lancés ici (voir en tête) : leur empreinte et la signature
+      # GPG du Tor Project sont vérifiées au téléchargement, le test de l'installeur vérifie
+      # qu'ils sont bien livrés
       - name: Check the bundled programs run
         run: |
           ./bin/ffmpeg.exe -version
           ./bin/ffprobe.exe -version
           ./bin/deno.exe --version
-          ./bin/tor.exe --version
-          ./bin/lyrebird.exe -version
       - name: Install Inno Setup
         run: |
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and
@@ -140,6 +149,8 @@ jobs:
           $first = Start-Process "$app\Glane.exe" -PassThru
           Start-Sleep -Seconds 15
           Check (-not $first.HasExited) "Glane ne reste pas ouvert"
+          # Glane ne lance Tor que si on active l'interrupteur, donc jamais ici
+          Check (-not (Get-Process -Name tor -ErrorAction SilentlyContinue)) "Glane a lancé Tor tout seul"
           $second = Start-Process "$app\Glane.exe" -PassThru
           Check ($second.WaitForExit(30000)) "la deuxième ouverture de Glane ne se ferme pas"
           Check (-not $first.HasExited) "la première fenêtre de Glane s'est fermée"

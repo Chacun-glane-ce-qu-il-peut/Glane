@@ -1,4 +1,5 @@
 # Tests de TorProxy avec un faux programme tor (script qui imite ses messages)
+import os
 import stat
 import sys
 
@@ -286,36 +287,40 @@ sys.exit(1)
 def real_tor():
     from app import paths
 
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        pytest.skip("pas de vrai Tor sur les machines de GitHub : ces tests tournent sur ton PC")
     tor = paths.find_tor()
     if not tor:
         pytest.skip("Tor n'est pas installé")
     return tor
 
 
-def test_real_tor_uses_our_configuration_and_free_ports(real_tor, tmp_path):
-    """Vrai Tor : lit notre torrc vide (pas celui du système) et ouvre ses ports tout seul."""
+# Les tests avec le vrai Tor ne tournent que sur ton PC, jamais sur les machines de GitHub
+# (voir .github/workflows/build.yml). Même là, ils ne contactent pas le réseau Tor.
+OFFLINE = ["--DisableNetwork", "1"]
+
+
+def test_real_tor_uses_our_configuration(real_tor, tmp_path):
+    """Vrai Tor : lit notre torrc vide, jamais celui du système (/etc/tor/torrc, %APPDATA%\\tor\\torrc)."""
     import subprocess
     import time
 
     torrc = tmp_path / "torrc"
     torrc.write_text("")
-    cmd = TorProxy().command(real_tor, tmp_path / "data", torrc)
+    cmd = TorProxy().command(real_tor, tmp_path / "data", torrc) + OFFLINE
     process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     lines = []
     deadline = time.monotonic() + 30
     try:
         for line in process.stdout:
             lines.append(line)
-            if "Opened HTTP tunnel listener connection (ready)" in line or time.monotonic() > deadline:
+            if "DisableNetwork is set" in line or time.monotonic() > deadline:
                 break
     finally:
         process.kill()
         process.wait()
-    text = "".join(lines)
-    assert "Opened Socks listener connection (ready) on 127.0.0.1:" in text, text
-    assert "Opened HTTP tunnel listener connection (ready) on 127.0.0.1:" in text, text
     read = [line for line in lines if "Read configuration file" in line]
-    assert read and all(str(torrc) in line for line in read), read  # jamais /etc/tor/torrc ni %APPDATA%\tor\torrc
+    assert read and all(str(torrc) in line for line in read), "".join(lines)
 
 
 def test_real_tor_stops_when_glane_disappears(real_tor, tmp_path):
@@ -326,7 +331,7 @@ def test_real_tor_stops_when_glane_disappears(real_tor, tmp_path):
     glane = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])  # joue le rôle de Glane
     torrc = tmp_path / "torrc"
     torrc.write_text("")
-    cmd = TorProxy().command(real_tor, tmp_path / "data", torrc)
+    cmd = TorProxy().command(real_tor, tmp_path / "data", torrc) + OFFLINE
     cmd[cmd.index("--__OwningControllerProcess") + 1] = str(glane.pid)
     tor = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
