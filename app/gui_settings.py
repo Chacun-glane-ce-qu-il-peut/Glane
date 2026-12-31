@@ -15,7 +15,7 @@ from customtkinter import (
     set_appearance_mode,
 )
 
-from app import bridges, paths, theme
+from app import bridges, paths, screen, theme
 from app.i18n import t
 from app.network import PROXY, TOR
 
@@ -223,9 +223,10 @@ class SettingsDialog(CTkToplevel):
 
     def center(self):
         root = self.gui.root
-        x = root.winfo_rootx() + max(0, (root.winfo_width() - self.winfo_width()) // 2)
-        y = root.winfo_rooty() + max(0, (root.winfo_height() - self.winfo_height()) // 3)
-        self.geometry(f"+{x}+{y}")
+        width, height = self.winfo_width(), self.winfo_height()
+        x = root.winfo_rootx() + max(0, (root.winfo_width() - width) // 2)
+        y = root.winfo_rooty() + max(0, (root.winfo_height() - height) // 3)
+        self.geometry("+{}+{}".format(*screen.inside(self, x, y, width, height)))
 
     # ----------------------------------------------------------- onglet Général
     def update_folder(self):
@@ -310,9 +311,9 @@ class SettingsDialog(CTkToplevel):
             self.bridge_result.configure(text=str(e), text_color=theme.ERROR)
 
     def bridges_changed(self):
-        # un Tor déjà connecté garde ses anciens ponts : on le coupe pour qu'il reparte avec les nouveaux
-        if self.gui.controller.network.active == TOR:
-            self.gui.controller.anon_settings_changed()
+        # un Tor connecté (ou en train de se connecter) garde ses anciens ponts : on le coupe pour
+        # qu'il reparte avec les nouveaux
+        self.gui.controller.anon_settings_changed(TOR)
 
     def on_strict(self):
         on = bool(self.strict_switch.get())
@@ -339,8 +340,8 @@ class SettingsDialog(CTkToplevel):
         if text == self.settings.get("custom_proxy"):
             return
         self.settings.set("custom_proxy", text)
-        if notify and self.settings.get("anon_mode") == PROXY and self.gui.controller.network.active == PROXY:
-            self.gui.controller.anon_settings_changed()
+        if notify:
+            self.gui.controller.anon_settings_changed(PROXY)
 
     def test_proxy(self):
         self.save_proxy()

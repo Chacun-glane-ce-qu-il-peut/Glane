@@ -58,6 +58,10 @@ def _pause(p):
     p.rect(13.5, 5, 17.5, 19)
 
 
+def _stop(p):
+    p.rect(6, 6, 18, 18, radius=1.5)
+
+
 def _close(p):
     p.line((6.5, 6.5), (17.5, 17.5))
     p.line((17.5, 6.5), (6.5, 17.5))
@@ -120,7 +124,7 @@ def _clock(p):
 
 
 _SHAPES = {
-    "play": _play, "pause": _pause, "close": _close, "folder": _folder, "retry": _retry,
+    "play": _play, "pause": _pause, "stop": _stop, "close": _close, "folder": _folder, "retry": _retry,
     "trash": _trash, "settings": _settings, "download": _download, "list": _list,
     "check": _check, "warning": _warning, "search": _search, "clock": _clock,
 }

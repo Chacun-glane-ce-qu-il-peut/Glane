@@ -2,7 +2,10 @@
 import json
 import socket
 import threading
+import time
 import uuid
+
+import pytest
 
 import app.single_instance
 
@@ -21,42 +24,61 @@ def SingleInstance(data_dir):
 
 def test_second_launch_shows_the_first_window(tmp_path):
     first = SingleInstance(tmp_path)
-    assert first.acquire()
+    assert first.start()
     shown = threading.Event()
     first.listen(shown.set)
     try:
-        second = SingleInstance(tmp_path)
-        assert not second.acquire()           # déjà ouvert : pas de deuxième fenêtre
-        assert second.notify(timeout=3)       # ...mais la première se montre
-        assert shown.wait(2)
+        assert not SingleInstance(tmp_path).start(timeout=3)   # déjà ouvert : pas de deuxième fenêtre
+        assert shown.is_set()                                  # ...mais la première se montre
     finally:
         first.close()
     assert not (tmp_path / "instance.json").exists()
     third = SingleInstance(tmp_path)          # première fermée : on peut rouvrir normalement
-    assert third.acquire()
+    assert third.start()
     third.close()
 
 
-def test_notify_waits_for_an_instance_still_starting(tmp_path):
+def test_launch_waits_for_an_instance_still_starting(tmp_path):
     first = SingleInstance(tmp_path)
     assert first.acquire()
     shown = threading.Event()
     timer = threading.Timer(0.5, first.listen, args=(shown.set,))  # écoute un peu plus tard
     timer.start()
     try:
-        assert SingleInstance(tmp_path).notify(timeout=5)
-        assert shown.wait(2)
+        assert not SingleInstance(tmp_path).start(timeout=5)
+        assert shown.is_set()
     finally:
         timer.join()
         first.close()
 
 
-def test_notify_gives_up_without_a_listening_instance(tmp_path):
+@pytest.mark.parametrize("listening", [True, False])
+def test_relaunch_while_closing_opens_again(tmp_path, listening):
+    """Glane fermé puis relancé aussitôt : le nouveau attend que l'ancien ait fini, puis s'ouvre."""
+    first = SingleInstance(tmp_path)
+    assert first.start()
+    asked = threading.Event()
+    if listening:                             # sinon : l'ancien a déjà arrêté d'écouter
+        first.listen(lambda: asked.set() or False)
+    timer = threading.Timer(0.5, first.close)
+    timer.start()
+    second = SingleInstance(tmp_path)
+    started = time.monotonic()
+    assert second.start(timeout=5) and time.monotonic() - started >= 0.4
+    assert asked.is_set() == listening
+    timer.join()
+    second.close()
+
+
+def test_launch_gives_up_if_the_first_instance_never_answers(tmp_path):
     with socket.socket() as unused:
         unused.bind(("127.0.0.1", 0))
         port = unused.getsockname()[1]
     (tmp_path / "instance.json").write_text(json.dumps({"port": port, "token": "x"}))  # reste d'un plantage
-    assert not SingleInstance(tmp_path).notify(timeout=0.5)
+    first = SingleInstance(tmp_path)
+    assert first.acquire()
+    assert not SingleInstance(tmp_path).start(timeout=0.5)
+    first.close()
 
 
 def test_wrong_token_is_ignored(tmp_path):
@@ -72,3 +94,16 @@ def test_wrong_token_is_ignored(tmp_path):
         assert not shown.wait(0.3)
     finally:
         first.close()
+
+
+def test_glane_opens_even_if_it_cannot_listen(tmp_path, monkeypatch):
+    """Antivirus, dossier protégé... : ne pas pouvoir écouter ne doit pas empêcher Glane de s'ouvrir."""
+    first = SingleInstance(tmp_path)
+    assert first.start()
+
+    def refused(source, target):
+        raise PermissionError(13, "Accès refusé")
+
+    monkeypatch.setattr(app.single_instance.paths, "replace", refused)
+    first.listen(lambda: True)
+    first.close()

@@ -36,6 +36,14 @@ diagnostics qui ouvraient YouTube via Tor depuis celles-ci. Depuis :
 - ffmpeg ignore les proxys SOCKS : Glane lui impose `-http_proxy` (tunnel HTTP de Tor, proxy
   http de l'utilisateur, ou une impasse). ffmpeg ne doit jamais se connecter en direct quand
   Tor ou un proxy est actif.
+- Les protocoles qui ignorent les proxys (ftp, rtmp...) sont refusés avec Tor ou un proxy.
+- `app/ydl.py` contient tout ce qui change l'intérieur de yt-dlp. Ce qui protège l'adresse IP doit
+  réussir, sinon Glane revient au yt-dlp livré avec lui ; le reste (`_fix_...`) est facultatif, pour ne
+  pas bloquer les mises à jour de yt-dlp.
+- Après une coupure réseau, on attend et on réessaie. Un morceau de vidéo manquant n'est jamais
+  ignoré en silence. Une qualité absente est redemandée une fois, puis affichée telle qu'elle est.
+- Un direct arrêté, en pause ou coupé par la fermeture de Glane est terminé et gardé (pas de reprise
+  possible).
 - Mises à jour de l'appli : installeur `Glane-setup.exe` de la release GitHub, empreinte
   SHA-256 vérifiée, installé en `/SILENT` à la fermeture de Glane.
 - Ne jamais affaiblir les vérifications : empreintes des téléchargements, signature GPG de Tor,
@@ -43,6 +51,13 @@ diagnostics qui ouvraient YouTube via Tor depuis celles-ci. Depuis :
 - Dépôt public dans l'organisation Chacun-glane-ce-qu-il-peut (ancien : Synthettikk/appli-yt-dlp).
 - Versions : MAJEUR.MINEUR.CORRECTIF ; `config/settings.json` et le tag `vX.Y.Z` identiques ;
   ne jamais réutiliser une version publiée.
+
+## Pièges de Windows
+- Un fichier ouvert ne peut être ni renommé ni effacé, et l'antivirus en garde parfois un ouvert un
+  instant : tout fermer, et passer par `paths.replace` (qui insiste).
+- `tor.exe` ne lit que l'alphabet du système : lui donner les chemins par `paths.ascii_path`.
+- La taille d'écran donnée par Tk est fausse avec la mise à l'échelle : utiliser `app/screen.py`.
+- Noms réservés (Con, Nul...) et chemins de 259 caractères au plus : voir `output_template`.
 
 ## Façon de travailler
 - L'utilisateur teste sous Windows ; ici, on teste sous Linux.

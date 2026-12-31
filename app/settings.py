@@ -74,7 +74,7 @@ class Settings:
         tmp = self.path + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self._values, f, indent=2, ensure_ascii=False)
+                json.dump(self._values, f, indent=2)
             os.replace(tmp, self.path)
         except OSError as e:
             log.warning("Impossible d'enregistrer les réglages : %s", e)

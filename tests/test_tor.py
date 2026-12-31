@@ -203,6 +203,24 @@ def test_with_a_bridge_tor_gets_more_time(tmp_path, monkeypatch):
         TorProxy().start(bridges=options)
 
 
+def test_cancelled_connection_is_abandoned(tmp_path, monkeypatch):
+    """Interrupteur coupé ou pont modifié pendant la connexion (`cancelled`) : Tor est arrêté aussitôt."""
+    import time
+
+    install_fake_tor(tmp_path, monkeypatch, None, code=STUCK)
+    tor = TorProxy()
+    began = time.monotonic()
+    with pytest.raises(TorError, match="annulée"):
+        tor.start(cancelled=lambda: time.monotonic() - began > 1)
+    assert time.monotonic() - began < 4
+    assert not tor.running
+    install_fake_tor(tmp_path, monkeypatch, STARTED)     # on peut le relancer juste après
+    try:
+        assert tor.start(cancelled=lambda: False) and tor.running
+    finally:
+        tor.stop()
+
+
 def test_stop_interrupts_a_connection_in_progress(tmp_path, monkeypatch):
     """
     Fermer Glane pendant que Tor se connecte (jusqu'à 5 minutes par un pont) : stop()

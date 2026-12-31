@@ -1,4 +1,6 @@
 # Panneau de la liste des téléchargements (affiché / caché par le bouton "Téléchargements")
+import time
+
 from customtkinter import CTkButton, CTkFrame, CTkLabel, CTkProgressBar, CTkScrollableFrame
 from customtkinter.windows.widgets.scaling import ScalingTracker
 
@@ -7,7 +9,10 @@ from app.i18n import t
 from app.queue_manager import ACTIVE, DONE, ERROR, PAUSED, QUEUED
 
 THUMB_SIZE = (88, 50)
-ROWS_PER_TICK = 6  # création progressive des lignes : l'interface ne gèle pas sur une grosse playlist
+# Une grosse playlist demande plusieurs secondes de travail (une ligne : 20 ms) : il est fait par
+# tranches, entre lesquelles l'interface répond.
+SLICE_SECONDS = 0.04
+SLICE_PAUSE = 10  # ms
 
 
 class QueuePanel(CTkFrame):
@@ -15,7 +20,6 @@ class QueuePanel(CTkFrame):
         super().__init__(master, fg_color=theme.PANEL, corner_radius=0)
         self.gui = gui
         self.rows = {}            # id de l'élément -> QueueRow
-        self.structure_rev = -1
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
@@ -35,11 +39,11 @@ class QueuePanel(CTkFrame):
 
         self.list = CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
         self.list.grid(row=2, column=0, sticky="nsew", padx=(8, 2), pady=(0, 8))
-        self.list.grid_columnconfigure(0, weight=1)
         self.empty = CTkLabel(self.list, text=t("queue.empty"), font=theme.font(13), text_color=theme.MUTED,
                               justify="center")
         self.bind("<Configure>", self.on_resize)
         self._resize_job = None
+        self._refresh_job = None  # suite d'un rafraîchissement trop long pour être fait d'un coup
 
     def action_button(self, master, text_key, icon_name, command):
         button = CTkButton(master, text=t(text_key), image=icons.icon(icon_name, 14), compound="left",
@@ -66,38 +70,46 @@ class QueuePanel(CTkFrame):
     # ---------------------------------------------------------- rafraîchissement
     def refresh(self):
         """Synchronise les lignes affichées avec la file (appelé ~4 fois par seconde)."""
+        if self._refresh_job:
+            self.after_cancel(self._refresh_job)
+            self._refresh_job = None
         items = self.queue.snapshot()
-        if self.queue.structure_rev != self.structure_rev or len(self.rows) != len(items):
-            self.sync_rows(items)
-        for item in items:
-            row = self.rows.get(item.id)
-            if row is not None and row.rev != item.rev:
-                row.refresh()
         self.update_summary(items)
+        deadline = time.perf_counter() + SLICE_SECONDS
+        for _ in self.pending_work(items):
+            if time.perf_counter() > deadline:
+                self._refresh_job = self.after(SLICE_PAUSE, self.continue_refresh)
+                break
 
-    def sync_rows(self, items):
-        rev = self.queue.structure_rev
+    def continue_refresh(self):
+        self._refresh_job = None
+        if self.gui.queue_visible:
+            self.refresh()
+
+    def pending_work(self, items):
+        """Remet les lignes à jour, une à la fois (générateur : on peut s'arrêter entre deux)."""
+        shown = bool(self.empty.winfo_manager())
+        if items and shown:
+            self.empty.pack_forget()
+        elif not items and not shown:
+            self.empty.pack(pady=80)
         ids = {item.id for item in items}
         for item_id in [item_id for item_id in self.rows if item_id not in ids]:
             self.rows.pop(item_id).destroy()
-        created = 0
-        for index, item in enumerate(items):
-            if item.id in self.rows:
-                continue
-            if created >= ROWS_PER_TICK:
-                break  # la suite au prochain passage
-            row = self.rows[item.id] = QueueRow(self.list, item, self)
-            row.grid(row=index, column=0, sticky="ew", padx=(6, 8), pady=4)
-            created += 1
-        else:
-            # toutes les lignes existent : on les remet dans l'ordre de la file
-            for index, item in enumerate(items):
-                self.rows[item.id].grid_configure(row=index)
-            self.structure_rev = rev
-        if items:
-            self.empty.grid_remove()
-        else:
-            self.empty.grid(row=0, column=0, pady=80)
+            yield
+        stale = [row for row in self.rows.values() if row.rev != row.item.rev]
+        for row in sorted(stale, key=lambda row: not self.is_on_screen(row)):  # d'abord ce que l'on voit
+            row.refresh()
+            yield
+        for item in items:  # la file ne fait que s'allonger par la fin : les lignes sont créées dans l'ordre
+            if item.id not in self.rows:
+                row = self.rows[item.id] = QueueRow(self.list, item, self)
+                row.pack(fill="x", padx=(6, 8), pady=4)
+                yield
+
+    def is_on_screen(self, row):
+        top = row.winfo_rooty() - self.winfo_rooty()
+        return -row.winfo_height() < top < self.winfo_height()
 
     def update_summary(self, items):
         counts = {}
@@ -112,6 +124,15 @@ class QueuePanel(CTkFrame):
         theme.update(self.resume_all, state="normal" if counts.get(PAUSED) or counts.get(ERROR) else "disabled")
         theme.update(self.clear, state="normal" if counts.get(DONE) else "disabled")
 
+    def request_missing_thumbnails(self):
+        """
+        Tor ou le proxy vient d'être connecté : redemande les miniatures des éléments prévus par
+        lui, refusées tant qu'il ne l'était pas (au démarrage, par exemple).
+        """
+        for row in self.rows.values():
+            if row.thumbnail_url and not row.has_thumbnail:
+                row.request_thumbnail()
+
     def on_resize(self, _event):
         """Le panneau a changé de largeur : les textes tronqués sont recalculés."""
         if self._resize_job:
@@ -121,7 +142,7 @@ class QueuePanel(CTkFrame):
     def refit_rows(self):
         self._resize_job = None
         for row in self.rows.values():
-            row.refresh()
+            row.rev = -1  # à refaire au prochain rafraîchissement
 
     def text_width(self):
         """Largeur disponible (en pixels non mis à l'échelle) pour le texte d'une ligne."""
@@ -153,6 +174,10 @@ class QueuePanel(CTkFrame):
             return t("state.pausing")
         if item.request == "remove":
             return t("state.removing")
+        if item.live and item.phase == "download":
+            if item.request == "finish":
+                return t("state.finishing")
+            return f"{t('phase.recording')}  ·  {formatter.formate_size(item.downloaded or 0)}"
         if item.phase == "download":
             if detailed:
                 parts = [f"{t('phase.download')} {percent}" if item.progress is not None else t("phase.download")]
@@ -176,6 +201,8 @@ class QueuePanel(CTkFrame):
                 if item.eta is not None:
                     text += "  ·  " + t("phase.eta", v=formatter.formate_duration(item.eta))
             return text
+        if item.phase == "wait":
+            return t("phase.wait", v=formatter.formate_duration(item.eta or 0))
         return t("phase.extract")
 
 
@@ -188,8 +215,10 @@ class QueueRow(CTkFrame):
         self.item = item
         self.panel = panel
         self.rev = -1
-        self.thumbnail_url = None
+        self.thumbnail_url = None  # dernière miniature demandée
+        self.has_thumbnail = False
         self.action_kind = None
+        self.fitted_title = None   # (titre, largeur) déjà affichés : couper un texte est ce qui coûte le plus
         self.grid_columnconfigure(1, weight=1)
 
         self.thumb = CTkLabel(self, text="", image=icons.placeholder(THUMB_SIZE), width=THUMB_SIZE[0],
@@ -239,35 +268,48 @@ class QueueRow(CTkFrame):
         item = self.item
         self.rev = item.rev
         width = self.panel.text_width()
-        self.title.configure(text=theme.fit_text(item.title, theme.font(13, bold=True), width))
+        if (item.title, width) != self.fitted_title:
+            self.fitted_title = (item.title, width)
+            self.title.configure(text=theme.fit_text(item.title, theme.font(13, bold=True), width))
 
-        status = f"{item.spec.get('label', '')}  ·  {self.panel.describe(item)}"
+        label = item.spec.get("label", "")
+        if item.spec.get("instead_of") and item.state != ACTIVE:  # en cours : la progression d'abord
+            label = t("q.instead", v=label, w=item.spec["instead_of"])
+        status = f"{label}  ·  {self.panel.describe(item)}"
         if item.state == ERROR:
             # une erreur s'affiche en entier, sur plusieurs lignes si besoin
-            self.status.configure(text=theme.fit_text(status, theme.font(12), width * 4), wraplength=width,
-                                  text_color=theme.ERROR)
+            theme.update(self.status, text=theme.fit_text(status, theme.font(12), width * 4), wraplength=width,
+                         text_color=theme.ERROR)
         else:
-            self.status.configure(text=theme.fit_text(status, theme.font(12), width), wraplength=0,
-                                  text_color=theme.SUCCESS if item.state == DONE else theme.MUTED)
+            theme.update(self.status, text=theme.fit_text(status, theme.font(12), width), wraplength=0,
+                         text_color=theme.SUCCESS if item.state == DONE else theme.MUTED)
 
         color = {ACTIVE: theme.ACCENT, DONE: theme.SUCCESS, ERROR: theme.ERROR}.get(item.state, theme.DISABLED)
         progress = item.progress if item.state == ACTIVE else (item.progress or 0.0)
         self.panel.gui.set_bar(self.bar, 1.0 if item.state == DONE else progress, color)
 
         kind = {ACTIVE: "pause", QUEUED: "pause", PAUSED: "play", ERROR: "retry", DONE: "folder"}[item.state]
+        busy = bool(item.request)
+        if item.state == ACTIVE and item.live:
+            # un direct ne se reprend pas : on arrête l'enregistrement, et le fichier est gardé
+            kind = "stop"
+            busy = busy or item.phase == "process"
         if kind != self.action_kind:
             self.action_kind = kind
             self.action.configure(image=icons.icon(kind, 16))
-        busy = "disabled" if item.request else "normal"
-        self.action.configure(state=busy)
-        self.remove.configure(state=busy)
+        theme.update(self.action, state="disabled" if busy else "normal")
+        theme.update(self.remove, state="disabled" if item.request in ("pause", "remove") else "normal")
 
         if item.thumbnail and item.thumbnail != self.thumbnail_url:
-            self.thumbnail_url = item.thumbnail
-            self.panel.gui.controller.request_thumbnail(item.thumbnail, item.via, THUMB_SIZE,
-                                                        self.set_thumbnail)
+            self.request_thumbnail()
+
+    def request_thumbnail(self):
+        self.thumbnail_url = self.item.thumbnail
+        self.panel.gui.controller.request_thumbnail(self.thumbnail_url, self.item.via, THUMB_SIZE,
+                                                    self.set_thumbnail)
 
     def set_thumbnail(self, image):
         if image is not None and self.winfo_exists():
             self._thumbnail = icons.thumbnail(image, THUMB_SIZE)
             self.thumb.configure(image=self._thumbnail)
+            self.has_thumbnail = True

@@ -54,13 +54,13 @@ def main():
     self_testing = "--self-test" in sys.argv[1:]
 
     # Glane déjà ouvert : on ramène sa fenêtre au premier plan au lieu d'en ouvrir une
-    # deuxième. Le verrou indique aussi à l'installeur que Glane tourne encore.
+    # deuxième (s'il est en train de se fermer, on attend). Le verrou indique aussi à
+    # l'installeur que Glane tourne encore.
     from app import paths
     from app.single_instance import SingleInstance
     instance = SingleInstance(paths.user_data_dir())
-    if not self_testing and not instance.acquire():
+    if not self_testing and not instance.start():
         logging.getLogger(__name__).info("Glane est déjà ouvert : affichage de la fenêtre existante")
-        instance.notify()
         return
 
     # À faire avant le premier import de yt-dlp : utilise la version de yt-dlp
@@ -94,7 +94,7 @@ def main():
                                      tor_attempts=TOR_ATTEMPTS)
     gui.controller = controller  # Set the controller in the GUI
     controller.start()
-    instance.listen(lambda: gui.call(gui.bring_to_front))  # Glane relancé pendant qu'il tourne
+    instance.listen(gui.on_relaunch)
 
     try:
         gui.run()  # Start the GUI event loop (after controller is set)

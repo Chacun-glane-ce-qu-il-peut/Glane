@@ -1,4 +1,5 @@
 # Module qui encapsule la gestion des formats, des infos sur les vidéos etc
+import collections
 from io import BytesIO
 
 from anytree import Node
@@ -10,14 +11,14 @@ from app.i18n import get_language, t
 
 class Formatter:
     # ------------------------------------------------------------------ infos
-    def filter_infos(self, infos):
+    def filter_infos(self, infos, playlist=False):
         """
         yt-dlp renvoie énormément d'infos : on ne garde que celles utiles au GUI.
         Renvoie un dictionnaire {'type': 'video' | 'playlist', 'title', 'uploader', ...}
+        `playlist` : la recherche demandait la playlist entière.
         """
-        if infos.get("_type") == "playlist":
-            entries = [self.filter_entry(e) for e in (infos.get("entries") or []) if e]
-            entries = [e for e in entries if e["url"]]
+        if infos.get("_type") in ("playlist", "multi_video"):  # multi_video : une vidéo en plusieurs parties
+            entries = [e for e in self.filter_entries(infos, playlist) if e["url"]]
             durations = [e["duration"] for e in entries]
             return {
                 "type": "playlist",
@@ -44,6 +45,22 @@ class Formatter:
             "entries": [],
         }
 
+    def filter_entries(self, infos, playlist):
+        """
+        Les vidéos d'une playlist. Celles d'une même page (article, message avec plusieurs vidéos...)
+        n'ont pas de lien à elles : on garde celui de la page, et leur place dans la page (`part`).
+        Sinon chaque téléchargement prenait toutes les vidéos de la page.
+        """
+        entries = infos.get("entries") or []
+        result = [self.filter_entry(entry) if entry else None for entry in entries]
+        links = collections.Counter(entry["url"] for entry in result if entry)
+        for index, (entry, filtered) in enumerate(zip(entries, result), 1):
+            if (filtered and entry.get("_type", "video") == "video"
+                    and (filtered["url"] == infos.get("webpage_url") or links[filtered["url"]] > 1)):
+                filtered["url"] = infos.get("original_url") or infos.get("webpage_url")
+                filtered["part"] = {"index": index, "id": entry.get("id"), "playlist": bool(playlist)}
+        return [entry for entry in result if entry]
+
     def filter_entry(self, entry):
         """Une vidéo d'une playlist (extraction "à plat" : peu d'infos)."""
         return {
@@ -52,6 +69,7 @@ class Formatter:
             "duration": entry.get("duration"),
             "thumbnail": self.pick_thumbnail(entry),
             "id": entry.get("id"),
+            "part": None,
         }
 
     def pick_thumbnail(self, infos, max_width=640):
@@ -193,8 +211,10 @@ class Formatter:
             preset_node = self.preset_node(node, name)
             for height, label in qualities:
                 selected = simulate(presets.make_spec("video", name, height=height))
-                label = self.quality_label(height, selected, label)
+                if height and selected:  # qualité réellement choisie : elle n'existe pas toujours dans ce format
+                    label = presets.quality_label(selected, label)
                 spec = presets.make_spec("video", name, height=height, quality_label=label)
+                spec["expected"] = presets.resolution(selected)
                 self.leaf(preset_node, spec, label, height, selected, duration)
             self.drop_duplicates(preset_node)
             if not preset_node.children:
@@ -284,25 +304,7 @@ class Formatter:
             best_fps[res] = max(best_fps.get(res, 0), fmt.get("fps") or 0)
         if any(res >= 240 for res in best_fps):
             best_fps = {res: fps for res, fps in best_fps.items() if res >= 144}
-        return [(res, self.resolution_label(res, best_fps[res])) for res in sorted(best_fps, reverse=True)]
-
-    def resolution_label(self, res, fps):
-        label = f"{res}p"
-        if fps and fps >= 50:
-            label += str(round(fps))
-        if res == 2160:
-            label += " (4K)"
-        return label
-
-    def quality_label(self, height, selected, fallback):
-        """Label d'une qualité d'après les flux réellement choisis (ex : 60 images/s ou non)."""
-        if height is None or not selected:
-            return fallback
-        videos = [fmt for fmt in selected if presets.has_video(fmt)]
-        fps = max((fmt.get("fps") or 0 for fmt in videos), default=0)
-        # résolution réellement obtenue (un format peut ne pas exister dans toutes les résolutions)
-        sides = [side for fmt in videos for side in (fmt.get("width"), fmt.get("height")) if side]
-        return self.resolution_label(min(sides) if sides else height, fps)
+        return [(res, presets.resolution_label(res, best_fps[res])) for res in sorted(best_fps, reverse=True)]
 
     def source_label(self, fmt):
         abr = fmt.get("abr") or (fmt.get("tbr") if fmt.get("vcodec") == "none" else None)

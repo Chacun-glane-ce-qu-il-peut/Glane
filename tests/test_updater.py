@@ -3,9 +3,11 @@ import hashlib
 import http.server
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 
 import pytest
@@ -125,23 +127,112 @@ def test_unsafe_archive_is_rejected(settings, pypi):
     assert not (updater.runtime_dir().parent / "evil.py").exists()
 
 
-def test_broken_runtime_falls_back_to_bundled(settings, pypi, monkeypatch):
-    pypi["wheels"]["yt-dlp"] = make_wheel({"yt_dlp/__init__.py": "raise ImportError('cassé')\n"})
+@pytest.mark.parametrize("files", [
+    {"yt_dlp/__init__.py": "raise ImportError('cassé')\n"},
+    # elle se charge, mais Glane n'y retrouve pas ce dont il a besoin (yt-dlp réorganisé un jour)
+    {"yt_dlp/__init__.py": "class YoutubeDL: pass\n", "yt_dlp/version.py": "__version__ = '2099.01.01'\n"},
+    # pareil, mais l'échec n'arrive qu'à la fin : app.ydl, lui, s'est chargé avec cette version
+    {"yt_dlp/__init__.py": "class YoutubeDL: pass\n", "yt_dlp/version.py": "__version__ = '2099.01.01'\n",
+     "yt_dlp/networking/__init__.py": "class Request: pass\n",
+     "yt_dlp/networking/exceptions.py": "class TransportError(Exception): pass\nclass HTTPError(Exception): pass\n"
+                                        "class CertificateVerifyError(TransportError): pass\n",
+     "yt_dlp/downloader/__init__.py": "", "yt_dlp/downloader/http.py": "",
+     "yt_dlp/downloader/fragment.py": "class FragmentFD: pass\n",
+     "yt_dlp/postprocessor/__init__.py": "class FFmpegExtractAudioPP: pass\nclass FFmpegVideoRemuxerPP: pass\n"
+                                         "EmbedThumbnailPP = FFmpegMetadataPP = 'plus une classe'\n",
+     "yt_dlp/postprocessor/common.py": "class PostProcessor: pass\n",
+     "yt_dlp/postprocessor/ffmpeg.py": "class FFmpegPostProcessor: pass\n",
+     "yt_dlp/utils.py": "class DownloadCancelled(Exception): pass\nclass PostProcessingError(Exception): pass\n"
+                        "class Popen: pass\ndef prepend_extension(): pass\n"},
+])
+def test_unusable_runtime_falls_back_to_bundled(settings, pypi, files):
+    pypi["wheels"]["yt-dlp"] = make_wheel(files)
     updater.Updater(settings).install_ytdlp("2099.1.1")
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    saved = {name: module for name, module in sys.modules.items() if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")}
-    for name in saved:
-        del sys.modules[name]
-    try:
-        assert updater.load_ytdlp() is None          # la version cassée est abandonnée
-        import yt_dlp
-        assert hasattr(yt_dlp, "YoutubeDL")           # c'est bien la version normale qui est chargée
-        assert not (updater.runtime_dir() / "current.json").exists()
-    finally:
-        for name in [name for name in sys.modules if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")]:
-            del sys.modules[name]
-        sys.modules.update(saved)
+    # dans un autre processus, comme au démarrage de Glane : yt-dlp n'y est pas encore chargé
+    code = ("from app import updater; print(updater.load_ytdlp()); from app.downloader import ytdlp; import yt_dlp; "
+            "print(yt_dlp.version.__version__, issubclass(ytdlp.Ydl, yt_dlp.YoutubeDL))")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert result.stdout.split() == ["None", updater.loaded_ytdlp_version(), "True"]  # la version livrée avec Glane
+    assert not (updater.runtime_dir() / "current.json").exists()
 
+
+def test_update_keeps_the_version_in_use(settings, pypi, monkeypatch):
+    """
+    yt-dlp ouvre ses fichiers au fur et à mesure (un par site) : supprimer la version chargée
+    pendant que Glane tourne faisait échouer les recherches suivantes jusqu'au redémarrage.
+    """
+    import yt_dlp
+
+    def load(version):
+        folder = updater.runtime_dir() / f"yt-dlp-{version}"
+        monkeypatch.setattr(yt_dlp, "__file__", str(folder / "yt_dlp" / "__init__.py"))
+        monkeypatch.setattr(updater, "loaded_ytdlp_version", lambda: version)
+
+    def folders():
+        return sorted(entry.name for entry in updater.runtime_dir().iterdir() if entry.is_dir())
+
+    app_updater = updater.Updater(settings)
+    app_updater.install_ytdlp("2099.1.1")
+    load("2099.1.1")
+    app_updater.install_ytdlp("2099.2.2")
+    assert folders() == ["yt-dlp-2099.1.1", "yt-dlp-2099.2.2"]  # l'ancienne sert encore
+    app_updater.install_ytdlp("2099.3.3")
+    assert folders() == ["yt-dlp-2099.1.1", "yt-dlp-2099.3.3"]  # celle du milieu n'a jamais servi
+
+    load("2099.3.3")                                            # démarrage suivant
+    (updater.runtime_dir() / "yt-dlp-2099.4.4.tmp").mkdir()     # installation interrompue
+    app_updater.cleanup_ytdlp()
+    assert folders() == ["yt-dlp-2099.3.3"]
+
+
+def test_cleanup_without_any_downloaded_version(settings):
+    updater.Updater(settings).cleanup_ytdlp()  # premier lancement : pas de dossier, pas d'erreur
+    assert not updater.runtime_dir().exists()
+
+
+def test_installed_version_is_not_downloaded_again(settings, pypi):
+    """Une version déjà installée attend le prochain démarrage : elle n'est pas proposée à nouveau."""
+    from app.controller import Controller
+    from app.network import Network
+    from tests.test_network import FakeTor
+
+    app_updater = updater.Updater(settings)
+    app_updater.install_ytdlp("2099.1.1")
+    assert app_updater.check_ytdlp() is None and updater.pending_ytdlp_version() == "2099.1.1"
+    controller = Controller(RecordingGui(), None, None, Network(settings, FakeTor()), None, settings, app_updater)
+    assert controller._check_ytdlp_update([lambda: None]) == \
+        "yt-dlp 2099.1.1 installé — redémarre l'appli pour l'utiliser"
+    pypi["latest"] = "2099.2.2"                # une version encore plus récente, elle, est proposée
+    assert app_updater.check_ytdlp() == "2099.2.2"
+
+
+def test_two_updates_at_once(settings, pypi, monkeypatch):
+    """Vérification du démarrage et bouton des réglages en même temps : un seul téléchargement."""
+    downloads, errors = [], []
+    fake_get = net.http_get
+
+    def slow_get(url, **kwargs):
+        downloads.append(url)
+        time.sleep(0.1)
+        return fake_get(url, **kwargs)
+
+    def install():
+        try:
+            app_updater.install_ytdlp("2099.1.1")
+        except Exception as e:
+            errors.append(e)
+
+    monkeypatch.setattr(net, "http_get", slow_get)
+    app_updater = updater.Updater(settings)
+    threads = [threading.Thread(target=install) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert errors == []
+    assert len(downloads) == 2                 # yt-dlp et son composant, une seule fois
+    assert updater.pending_ytdlp_version() == "2099.1.1"
 
 
 # ------------------------------------------------------- mise à jour de l'appli
@@ -325,11 +416,6 @@ def test_ready_update_is_installed_on_closing(settings, monkeypatch, tmp_path):
             pass
 
     class Network:
-        active = None  # pas de Tor : mises à jour en direct
-
-        def current(self):
-            return None
-
         def disconnect(self):
             pass
 
@@ -337,13 +423,18 @@ def test_ready_update_is_installed_on_closing(settings, monkeypatch, tmp_path):
     controller = Controller(gui, None, None, Network(), Queue(), settings, FakeUpdater(tmp_path / "setup.exe"))
     controller.event_on_closing()
     assert launched == []  # rien de prêt : fermeture normale
+    assert controller.relaunch_after_update() is False     # relancé à ce moment-là : il s'ouvre lui-même
+    controller._reopen = False
 
-    controller._prepare_app_update({"version": "99.0.0", "url": "u", "installer": {}}, None)
+    controller._prepare_app_update({"version": "99.0.0", "url": "u", "installer": {}}, [lambda: None])
     shown = [args[0] for name, args in gui.calls if name == "show_app_update"]
     assert shown[-1]["installer_path"] == str(tmp_path / "setup.exe")
     assert any("50 %" in args[0] for name, args in gui.calls if name == "show_notice")
 
     controller.event_on_closing(restart_for_update=True)   # clic sur « redémarrer »
     controller.event_on_closing()                          # simple fermeture
+    assert controller.relaunch_after_update()              # Glane relancé pendant qu'il se ferme :
+    controller.event_on_closing()                          # ...l'installeur le rouvrira
     assert launched == [(str(tmp_path / "setup.exe"), "99.0.0", True),
-                        (str(tmp_path / "setup.exe"), "99.0.0", False)]
+                        (str(tmp_path / "setup.exe"), "99.0.0", False),
+                        (str(tmp_path / "setup.exe"), "99.0.0", True)]

@@ -20,8 +20,10 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import zipfile
 from importlib import metadata
+from pathlib import Path
 
 from app import net, paths
 from app.i18n import t
@@ -62,6 +64,21 @@ def _read_current():
         return {}
 
 
+def _downloaded_ytdlp():
+    """(version, dossier) du yt-dlp téléchargé par l'updater, (None, None) s'il n'y en a pas."""
+    current = _read_current()
+    folder = runtime_dir() / str(current.get("folder", ""))
+    if current.get("version") and (folder / "yt_dlp" / "__init__.py").is_file():
+        return str(current["version"]), folder
+    return None, None
+
+
+def pending_ytdlp_version():
+    """Version de yt-dlp déjà téléchargée qui servira au prochain démarrage, None s'il n'y en a pas."""
+    version, _ = _downloaded_ytdlp()
+    return version if version and is_newer(version, loaded_ytdlp_version()) else None
+
+
 def bundled_ytdlp_version():
     """Version de yt-dlp livrée avec l'appli, sans importer yt-dlp."""
     try:
@@ -76,39 +93,41 @@ def activate_runtime():
     version de yt-dlp plus récente que celle embarquée a été téléchargée, on met
     son dossier en tête de sys.path pour que ce soit elle qui soit importée.
     """
-    current = _read_current()
-    folder = runtime_dir() / str(current.get("folder", ""))
-    if not current.get("version") or not (folder / "yt_dlp" / "__init__.py").is_file():
+    version, folder = _downloaded_ytdlp()
+    if not version:
         return None
     bundled = bundled_ytdlp_version()
-    if bundled and not is_newer(current["version"], bundled):
+    if bundled and not is_newer(version, bundled):
         return None  # l'appli a été mise à jour depuis : sa version est plus récente
     sys.path.insert(0, str(folder))
-    return current["version"]
+    return version
 
 
 def load_ytdlp():
     """
-    Importe yt-dlp (la version téléchargée si elle existe). Si cette version ne se
-    charge pas (téléchargement abîmé, incompatible avec l'exécutable...), on la
-    désactive et on revient à celle livrée avec l'appli : l'appli démarre toujours.
+    Importe yt-dlp (la version téléchargée si elle existe) et les modules de Glane qui
+    s'appuient dessus. Si cette version ne se charge pas (téléchargement abîmé, trop
+    différente de celle que Glane connaît...), on la désactive et on revient à celle
+    livrée avec l'appli : l'appli démarre toujours.
     """
     version = activate_runtime()
     try:
-        import yt_dlp  # noqa: F401
+        import app.downloader  # noqa: F401  (importe yt-dlp)
     except Exception:
         if version is None:
             raise
         log.exception("yt-dlp %s inutilisable, retour à la version embarquée", version)
         folder = str(runtime_dir() / str(_read_current().get("folder", "")))
         sys.path[:] = [entry for entry in sys.path if entry != folder]
-        for name in [name for name in sys.modules if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")]:
+        for name in [name for name in sys.modules if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")
+                     or name in ("app.downloader", "app.ydl")]:
             del sys.modules[name]
+        vars(sys.modules["app"]).pop("ydl", None)  # sinon « from app import ydl » redonnerait l'ancien module
         try:
             os.remove(runtime_dir() / "current.json")
         except OSError:
             pass
-        import yt_dlp  # noqa: F401
+        import app.downloader  # noqa: F401
         version = None
     return version
 
@@ -219,6 +238,7 @@ def _sha256_file(path):
 class Updater:
     def __init__(self, settings):
         self.settings = settings
+        self._ytdlp_lock = threading.Lock()  # une seule installation (ou ménage) à la fois
 
     # ------------------------------------------------------------- l'appli
     def check_app(self, proxy=None):
@@ -302,7 +322,7 @@ class Updater:
                                        max_bytes=MAX_INSTALLER_SIZE, on_progress=on_progress)
             if digest != info["sha256"]:
                 raise net.NetError(f"checksum mismatch for {INSTALLER_ASSET} {update['version']}")
-            os.replace(part, target)
+            paths.replace(part, target)
         finally:
             try:
                 part.unlink()
@@ -313,10 +333,11 @@ class Updater:
 
     # -------------------------------------------------------------- yt-dlp
     def check_ytdlp(self, proxy=None):
-        """Version de yt-dlp disponible sur PyPI si elle est plus récente que celle chargée."""
+        """Version de yt-dlp à installer : celle de PyPI, si elle est plus récente que la nôtre (sinon None)."""
         data = net.http_get_json(PYPI_API.format(package="yt-dlp"), proxy=proxy, timeout=15)
         latest = data.get("info", {}).get("version")
-        if latest and is_newer(latest, loaded_ytdlp_version()):
+        # déjà téléchargée, elle attend le prochain démarrage : inutile de recommencer
+        if latest and is_newer(latest, pending_ytdlp_version() or loaded_ytdlp_version()):
             return latest
         return None
 
@@ -328,26 +349,56 @@ class Updater:
         folder_name = f"yt-dlp-{version}"
         target = runtime_dir() / folder_name
         staging = runtime_dir() / f"{folder_name}.tmp"
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True, exist_ok=True)
-        try:
-            wheel = self._download_wheel("yt-dlp", version, proxy)
-            self._extract(wheel, staging)
-            ejs_version = self._required_ejs_version(wheel)
-            if ejs_version:
-                self._extract(self._download_wheel("yt-dlp-ejs", ejs_version, proxy), staging)
-            if not (staging / "yt_dlp" / "__init__.py").is_file():
-                raise net.NetError("invalid yt-dlp package")
-            shutil.rmtree(target, ignore_errors=True)
-            os.replace(staging, target)
-        finally:
+        with self._ytdlp_lock:
+            if pending_ytdlp_version() == version:
+                return version  # installée entre-temps par une autre vérification
             shutil.rmtree(staging, ignore_errors=True)
+            staging.mkdir(parents=True, exist_ok=True)
+            try:
+                wheel = self._download_wheel("yt-dlp", version, proxy)
+                self._extract(wheel, staging)
+                ejs_version = self._required_ejs_version(wheel)
+                if ejs_version:
+                    self._extract(self._download_wheel("yt-dlp-ejs", ejs_version, proxy), staging)
+                if not (staging / "yt_dlp" / "__init__.py").is_file():
+                    raise net.NetError("invalid yt-dlp package")
+                shutil.rmtree(target, ignore_errors=True)
+                paths.replace(staging, target)
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
 
-        with open(runtime_dir() / "current.json", "w", encoding="utf-8") as f:
-            json.dump({"version": version, "folder": folder_name}, f)
-        self._remove_old_versions(keep=folder_name)
+            current = runtime_dir() / "current.json"
+            part = current.with_name("current.json.tmp")
+            with open(part, "w", encoding="utf-8") as f:
+                json.dump({"version": version, "folder": folder_name}, f)
+            paths.replace(part, current)
+            self._remove_old_versions()
         log.info("yt-dlp %s installé dans %s", version, target)
         return version
+
+    def cleanup_ytdlp(self):
+        """Au démarrage : supprime les versions de yt-dlp remplacées et les installations interrompues."""
+        with self._ytdlp_lock:
+            self._remove_old_versions()
+
+    def _remove_old_versions(self):
+        """
+        Supprime les versions de yt-dlp qui ne servent plus. Celle qui est chargée reste jusqu'au
+        prochain démarrage : yt-dlp va chercher certains de ses fichiers (un par site) au moment
+        où il en a besoin, donc tant que Glane tourne.
+        """
+        import yt_dlp
+
+        keep = {Path(yt_dlp.__file__).resolve().parent.parent}
+        if pending_ytdlp_version():
+            keep.add(_downloaded_ytdlp()[1].resolve())
+        try:
+            entries = list(runtime_dir().iterdir())
+        except OSError:
+            return  # rien n'a jamais été téléchargé
+        for entry in entries:
+            if entry.is_dir() and entry.resolve() not in keep:
+                shutil.rmtree(entry, ignore_errors=True)
 
     def _download_wheel(self, package, version, proxy):
         """Télécharge le .whl (pur Python) d'un paquet et vérifie son empreinte SHA-256."""
@@ -383,8 +434,3 @@ class Updater:
                     match = re.search(r"^Requires-Dist: yt-dlp-ejs==([\w.]+)", text, re.M)
                     return match.group(1) if match else None
         return None
-
-    def _remove_old_versions(self, keep):
-        for entry in runtime_dir().iterdir():
-            if entry.is_dir() and entry.name != keep:
-                shutil.rmtree(entry, ignore_errors=True)

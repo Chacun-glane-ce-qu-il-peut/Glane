@@ -82,36 +82,44 @@ class TorProxy:
         return paths.find_tor() is not None
 
     # ------------------------------------------------------------- démarrage
-    def start(self, on_progress=None, bridges=None):
+    def start(self, on_progress=None, bridges=None, cancelled=None):
         """
         Lance Tor en tant que processus externe et attend qu'il soit connecté
         au réseau. `on_progress(pourcentage)` suit l'avancement. `bridges` : options
         des ponts (voir bridges.tor_options), None pour une connexion directe à Tor.
-        Lève TorError.
+        `cancelled()` : dès qu'il renvoie True, la connexion est abandonnée (stop() aussi
+        l'interrompt). Lève TorError.
         """
         generation = self._generation
+
+        def given_up():
+            return self._generation != generation or (cancelled is not None and cancelled())
+
         for attempt in range(1, LEFTOVER_ATTEMPTS + 1):
             try:
-                return self._start_once(on_progress, bridges)
+                return self._start_once(on_progress, bridges, given_up)
             except _DataDirectoryBusy:
                 # un Tor d'une session précédente utilise encore notre dossier de données
                 if attempt == LEFTOVER_ATTEMPTS:
                     raise TorError(t("tor.already_running")) from None
                 log.info("Dossier de données de Tor encore utilisé : nouvel essai (%s)", attempt)
-                time.sleep(LEFTOVER_PAUSE)
-                if self._generation != generation:
-                    raise TorError(t("tor.cancelled")) from None  # stop() entre deux essais
+                resume = time.monotonic() + LEFTOVER_PAUSE
+                while time.monotonic() < resume and not given_up():
+                    time.sleep(0.1)
+                if given_up():
+                    raise TorError(t("tor.cancelled")) from None
 
     def command(self, tor_path, data_dir, torrc, bridges=None):
         """Ligne de commande de Tor (séparée pour pouvoir la tester avec un vrai Tor)."""
+        data_dir, torrc = paths.ascii_path(data_dir), paths.ascii_path(torrc)
         cmd = [tor_path,
                # configuration vide à nous : un torrc laissé par une autre installation de
                # Tor (ponts, pays exclus...) ne s'applique jamais à Glane
-               "-f", str(torrc), "--defaults-torrc", str(torrc),
+               "-f", torrc, "--defaults-torrc", torrc,
                # ports choisis par Tor lui-même parmi les libres (lus dans sa sortie) : aucun
                # conflit avec un Tor Browser (9150), un service Tor (9050) ou autre
                "--SocksPort", "auto", "--HTTPTunnelPort", "auto",
-               "--DataDirectory", str(data_dir), "--Log", "notice stdout",
+               "--DataDirectory", data_dir, "--Log", "notice stdout",
                # Tor s'arrête de lui-même si Glane disparaît (plantage, arrêt forcé, mise à
                # jour) : sinon il resterait ouvert, à occuper notre dossier de données
                "--__OwningControllerProcess", str(os.getpid())]
@@ -123,7 +131,7 @@ class TorProxy:
                 cmd += ["--Bridge", line]
         return cmd
 
-    def _start_once(self, on_progress, bridges):
+    def _start_once(self, on_progress, bridges, given_up):
         with self._lock:
             if self.running:
                 return self.proxy_url
@@ -154,7 +162,7 @@ class TorProxy:
         # stop() peut l'interrompre à tout moment (fermeture de Glane, réglages modifiés)
         # au lieu d'attendre qu'elle se termine, ce qui figeait la fermeture.
         try:
-            ports = self._wait_bootstrap(process, on_progress, bridges)
+            ports = self._wait_bootstrap(process, on_progress, bridges, given_up)
         except BaseException:
             with self._lock:
                 if self._starting is process:
@@ -162,10 +170,12 @@ class TorProxy:
             self._terminate(process)
             raise
         with self._lock:
-            if self._starting is not process:  # stop() appelé juste à la fin de la connexion
+            stopped = self._starting is not process  # stop() appelé juste à la fin de la connexion
+            if not stopped:
+                self._starting = None
+            if stopped or given_up():
                 self._terminate(process)
                 raise TorError(t("tor.cancelled"))
-            self._starting = None
             self.tor_process = process
             self.port = ports["socks"]
             self.http_tunnel_port = ports.get("tunnel")
@@ -173,7 +183,7 @@ class TorProxy:
         log.info("Tor démarré (PID %s, port %s, tunnel HTTP %s)", process.pid, self.port, self.http_tunnel_port)
         return self.proxy_url
 
-    def _wait_bootstrap(self, process, on_progress, bridges):
+    def _wait_bootstrap(self, process, on_progress, bridges, given_up):
         """
         Attend que Tor soit connecté au réseau et renvoie ses ports {"socks", "tunnel"}.
         Lève TorError (échec, délai, annulation) ou _DataDirectoryBusy.
@@ -185,19 +195,20 @@ class TorProxy:
         threading.Thread(target=self._read_output, daemon=True, name="tor-output",
                          args=(process, bootstrapped, state, on_progress)).start()
 
-        started = time.time()
+        # horloge monotone : l'heure du système peut changer pendant la connexion (mise à l'heure)
+        started = time.monotonic()
         deadline = started + (BOOTSTRAP_TIMEOUT_BRIDGES if bridges else BOOTSTRAP_TIMEOUT)
         while not bootstrapped.wait(0.2):
-            if self._starting is not process:
-                raise TorError(t("tor.cancelled"))  # stop() pendant la connexion
+            if given_up():
+                raise TorError(t("tor.cancelled"))  # pendant la connexion
             if process.poll() is not None:
                 time.sleep(0.2)  # dernières lignes de Tor
                 if state["busy"]:
                     raise _DataDirectoryBusy()
                 raise TorError(t("tor.failed", v=self._reason(state["lines"], process.returncode)))
             stalled = (not bridges and state["percent"] <= STALLED_PERCENT
-                       and time.time() - started > STALLED_SECONDS)
-            if stalled or time.time() > deadline:
+                       and time.monotonic() - started > STALLED_SECONDS)
+            if stalled or time.monotonic() > deadline:
                 log.info("Tor ne se connecte pas (%s %%) : %s", state["percent"], state["lines"][-1:])
                 # Tor bloqué sur ce réseau ? Un pont peut aider (ou un autre pont)
                 raise TorError(t("tor.timeout_bridge" if bridges else "tor.timeout"))

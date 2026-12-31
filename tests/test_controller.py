@@ -200,3 +200,15 @@ def test_bridge_stays_shown_when_the_exit_ip_changes(settings):
     assert text == "Connecté via Tor · IP de sortie : 185.0.0.1 · pont obfs4"
     network.bridge = None                                   # sans pont : pas de mention
     assert controller.tor_status("185.0.0.1") == "Connecté via Tor · IP de sortie : 185.0.0.1"
+
+
+def test_videos_of_the_same_page_are_told_apart(settings, tmp_path):
+    controller = make_controller(settings)[0]
+    added = []
+    controller.queue = type("Queue", (), {"add": lambda self, items: added.extend(items)})()
+    part = {"index": 2, "id": "b", "playlist": False}
+    entry = {"title": "Vidéo", "duration": 3, "thumbnail": None}
+    controller.event_on_download({"type": "playlist", "via": None, "entries": [
+        {**entry, "url": "http://x/page", "part": part}, {**entry, "url": "http://x/seule", "part": None}]},
+        {"kind": "video", "preset": "mp4"})
+    assert [(item.url, item.part) for item in added] == [("http://x/page", part), ("http://x/seule", None)]

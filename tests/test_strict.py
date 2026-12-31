@@ -27,6 +27,9 @@ class FakeUpdater:
         self.done.set()
         return None
 
+    def cleanup_ytdlp(self):
+        pass
+
 
 def direct_item(tmp_path):
     return DownloadItem("http://x/1", "video", {"label": "MP4"}, str(tmp_path))  # via=None : en direct

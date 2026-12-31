@@ -178,7 +178,7 @@ jobs:
 
       - name: Zip (portable version, no automatic update)
         run: Compress-Archive -Path dist/Glane -DestinationPath Glane-windows.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Glane-windows
           path: |

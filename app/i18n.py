@@ -78,6 +78,7 @@ STRINGS = {
     "q.source": ("Source (~{v} kbps)", "Source (~{v} kbps)"),
     "q.source_plain": ("Source", "Source"),
     "q.kbps": ("{v} kbps", "{v} kbps"),
+    "q.instead": ("{v} au lieu de {w}", "{v} instead of {w}"),
 
     # --- file de téléchargement ---
     "queue.title": ("Téléchargements", "Downloads"),
@@ -102,10 +103,13 @@ STRINGS = {
     "state.done_size": ("Terminé · {v}", "Done · {v}"),
     "state.error": ("Erreur : {v}", "Error: {v}"),
     "state.pausing": ("Mise en pause…", "Pausing…"),
+    "state.finishing": ("Fin de l'enregistrement…", "Ending the recording…"),
     "state.removing": ("Annulation…", "Cancelling…"),
     "state.interrupted": ("Interrompu · {v}", "Interrupted · {v}"),
     "phase.extract": ("Préparation…", "Preparing…"),
+    "phase.wait": ("Coupure réseau  ·  reprise dans {v}", "Connection lost  ·  retrying in {v}"),
     "phase.download": ("Téléchargement", "Downloading"),
+    "phase.recording": ("Enregistrement du direct", "Recording live"),
     "phase.part": ("fichier {i}/{n}", "file {i}/{n}"),
     "phase.eta": ("reste {v}", "{v} left"),
     "step.merge": ("Fusion audio + vidéo…", "Merging audio + video…"),
@@ -122,8 +126,9 @@ STRINGS = {
     "tip.folder": ("Ouvrir le dossier", "Open folder"),
 
     # --- erreurs de téléchargement ---
-    "err.tor_off": ("Tor n'est pas connecté. Active Tor puis réessaie (ce téléchargement a été demandé via Tor).",
-                    "Tor is not connected. Enable Tor and retry (this download was requested through Tor)."),
+    "err.tor_off": ("Tor n'est pas connecté. Active-le puis réessaie : ce qui a commencé par Tor ne continue "
+                    "jamais en direct.",
+                    "Tor is not connected. Turn it on and retry: what started through Tor never goes on directly."),
     "err.tor_blocked": ("{v} — {n} circuits Tor essayés : ce site bloque probablement les sorties Tor.",
                         "{v} — tried {n} Tor circuits: this site probably blocks Tor exits."),
     "search.tor_retry": ("Nouvel essai par un autre circuit Tor ({i}/{n})…",
@@ -139,15 +144,44 @@ STRINGS = {
                                 "The video seems to exist, but YouTube refused the {n} Tor exits tried. "
                                 "Try again later, or without Tor."),
     "err.unavailable": ("Vidéo inaccessible : {v}", "Video not accessible: {v}"),
-    "err.unreachable": ("Site introuvable : vérifie l'adresse du lien.", "Site not found: check the link's address."),
-    "err.proxy_off": ("Ton proxy n'est pas connecté. Active-le puis réessaie (ce téléchargement a été demandé via le proxy).",
-                      "Your proxy is not connected. Enable it and retry (this download was requested through the proxy)."),
+    "err.drm": ("Protégé contre la copie (DRM) : impossible à télécharger.",
+                "Copy-protected (DRM): it cannot be downloaded."),
+    "err.offline": ("Cette chaîne n'est pas en direct pour le moment : réessaie pendant un direct.",
+                    "This channel is not live right now: try again during a live stream."),
+    "err.unreachable": ("Site introuvable : vérifie l'adresse du lien, et ta connexion à Internet.",
+                        "Site not found: check the link's address, and your Internet connection."),
+    "err.network": ("Pas de réponse : connexion ou proxy en panne, ou site indisponible.",
+                    "No answer: the connection or the proxy is down, or the site is unavailable."),
+    "err.proxy_off": ("Ton proxy n'est pas connecté. Active-le puis réessaie : ce qui a commencé par le proxy ne "
+                      "continue jamais en direct.",
+                      "Your proxy is not connected. Turn it on and retry: what started through the proxy never goes "
+                      "on directly."),
     "err.ffmpeg": ("ffmpeg est introuvable : impossible de fusionner ou convertir.",
                    "ffmpeg not found: cannot merge or convert."),
     "err.encoder": ("Ce ffmpeg ne sait pas encoder en H.264 (libx264 absent).",
                     "This ffmpeg build cannot encode H.264 (libx264 missing)."),
     "err.recode": ("Le réencodage ffmpeg a échoué : {v}", "ffmpeg re-encoding failed: {v}"),
     "err.no_file": ("Le fichier final est introuvable.", "The final file could not be found."),
+    "err.disk_full": ("Plus assez de place : libère de l'espace ou change de dossier, puis réessaie. (Certaines clés "
+                      "USB refusent aussi les fichiers de plus de 4 Go.)",
+                      "Not enough space: free some up or change the folder, then retry. (Some USB sticks also refuse "
+                      "files larger than 4 GB.)"),
+    "err.folder_missing": ("Dossier introuvable (déplacé, supprimé ou disque débranché ?)",
+                           "Folder not found (moved, deleted or drive unplugged?)"),
+    "err.page_changed": ("Cette page a changé depuis la recherche : refais une recherche.",
+                         "This page has changed since the search: search again."),
+    "err.bypasses_proxy": ("Bloqué pour ne pas révéler ton adresse IP : ce lien utilise un protocole (FTP, RTMP…) "
+                           "qui ne passe ni par Tor ni par un proxy.",
+                           "Blocked so as not to reveal your IP address: this link uses a protocol (FTP, RTMP…) that "
+                           "goes neither through Tor nor through a proxy."),
+    "err.live_unsupported": ("Glane ne sait pas enregistrer ce type de direct.",
+                             "Glane cannot record this kind of live stream."),
+    "err.live_cut": ("Le direct a été coupé ({v}). Ce qui était enregistré est gardé : « {f} ». Réessaie pour "
+                     "enregistrer la suite.",
+                     "The live stream was cut off ({v}). What was recorded is kept: “{f}”. Retry to record what "
+                     "follows."),
+    "err.live_raw": ("L'enregistrement est gardé tel quel (« {f} »), mais n'a pas pu être converti : {v}",
+                     "The recording is kept as is (“{f}”), but could not be converted: {v}"),
     "err.ffmpeg_socks": ("Cette vidéo (un direct, par exemple) doit être téléchargée par ffmpeg, qui ne sait pas "
                          "passer par un proxy SOCKS : le téléchargement a été bloqué pour ne pas révéler ton "
                          "adresse IP. Utilise Tor ou un proxy HTTP pour cette vidéo.",
@@ -209,7 +243,10 @@ STRINGS = {
                             "A Tor started by a previous Glane session is still running. Close “tor” in the Task "
                             "Manager (or restart the computer), then try again."),
     "tor.cancelled": ("Connexion à Tor annulée.", "Tor connection cancelled."),
-    "tor.stopped": ("Tor s'est arrêté de façon inattendue.", "Tor stopped unexpectedly."),
+    "tor.stopped": ("Tor s'est arrêté tout seul : connexion directe tant qu'il n'est pas réactivé.",
+                    "Tor stopped by itself: direct connection until you turn it back on."),
+    "tor.stopped_strict": ("Tor s'est arrêté tout seul : plus rien ne se connecte (mode strict).",
+                           "Tor stopped by itself: nothing connects any more (strict mode)."),
 
     # --- proxy de l'utilisateur ---
     "proxy.label": ("Proxy", "Proxy"),

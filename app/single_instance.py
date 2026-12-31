@@ -6,7 +6,8 @@
 #   Le système les libère tout seul à la fermeture, même après un plantage ;
 # - signal : la première instance écoute sur un port local (127.0.0.1, port choisi par le
 #   système, noté dans instance.json avec un jeton secret). Une nouvelle instance s'y
-#   connecte pour lui demander de se montrer, puis se ferme.
+#   connecte pour lui demander de se montrer, puis se ferme. Si la première est justement en
+#   train de se fermer, la nouvelle attend qu'elle ait fini, puis s'ouvre normalement.
 import json
 import logging
 import os
@@ -16,6 +17,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+from app import paths
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +35,22 @@ class SingleInstance:
         self._lock = None      # handle du mutex (Windows) ou fichier verrouillé
         self._server = None
         self._token = None
+
+    def start(self, timeout=45.0):
+        """
+        True si Glane doit s'ouvrir. False s'il était déjà ouvert : sa fenêtre est ramenée devant.
+        On insiste un moment : l'autre instance peut être encore en train de démarrer, ou de se
+        fermer (la fin d'un direct ou l'arrêt de Tor demandent quelques secondes).
+        """
+        deadline = time.monotonic() + timeout
+        while not self.acquire():
+            if self.show_other():
+                return False
+            if time.monotonic() > deadline:
+                log.warning("L'instance déjà ouverte ne répond pas")
+                return False
+            time.sleep(0.2)
+        return True
 
     # ----------------------------------------------------------------- verrou
     def acquire(self):
@@ -72,16 +91,22 @@ class SingleInstance:
 
     # ------------------------------------------------- première instance : écoute
     def listen(self, on_show):
-        """Attend les demandes des instances suivantes ; `on_show()` est appelé dans un thread."""
-        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        server.bind(("127.0.0.1", 0))
-        server.listen(5)
-        self._server = server
-        self._token = secrets.token_hex(16)
-        tmp = self.info_path.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"port": server.getsockname()[1], "token": self._token, "pid": os.getpid()}, f)
-        os.replace(tmp, self.info_path)
+        """
+        Attend les demandes des instances suivantes. `on_show()`, appelé dans un thread, montre la
+        fenêtre ; il renvoie False si cette instance se ferme et que la suivante doit s'ouvrir.
+        """
+        try:
+            server = self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.bind(("127.0.0.1", 0))
+            server.listen(5)
+            self._token = secrets.token_hex(16)
+            tmp = self.info_path.with_suffix(".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"port": server.getsockname()[1], "token": self._token, "pid": os.getpid()}, f)
+            paths.replace(tmp, self.info_path)
+        except OSError as e:  # sans cela Glane marche quand même : il ne se montrera pas si on le relance
+            log.warning("Impossible d'attendre les demandes des autres instances : %s", e)
+            return
         threading.Thread(target=self._serve, args=(server, on_show), daemon=True, name="single-instance").start()
 
     def _serve(self, server, on_show):
@@ -96,40 +121,29 @@ class SingleInstance:
                     conn.settimeout(2)
                     if conn.recv(256).strip() != expected:
                         continue  # autre programme qui se connecte au port : ignoré
-                    conn.sendall(b"ok")
+                    conn.sendall(b"closing" if on_show() is False else b"ok")
                 except OSError:
                     continue
-            try:
-                on_show()
-            except Exception:
-                log.exception("Impossible d'afficher la fenêtre")
+                except Exception:
+                    log.exception("Impossible d'afficher la fenêtre")
 
     # ------------------------------------------- instances suivantes : prévenir
-    def notify(self, timeout=10.0):
-        """
-        Demande à la première instance de se montrer. On réessaie un moment : elle peut
-        être encore en train de démarrer. True si elle a répondu.
-        """
+    def show_other(self):
+        """Demande à l'instance déjà ouverte de se montrer. False si elle ne répond pas ou se ferme."""
         if sys.platform == "win32":
             try:  # la nouvelle instance, lancée par l'utilisateur, autorise l'autre à passer devant
                 import ctypes
                 ctypes.windll.user32.AllowSetForegroundWindow(ASFW_ANY)
             except (OSError, AttributeError):
                 pass
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                with open(self.info_path, encoding="utf-8") as f:
-                    info = json.load(f)
-                with socket.create_connection(("127.0.0.1", int(info["port"])), timeout=2) as conn:
-                    conn.sendall(f"{info['token']} show\n".encode())
-                    if conn.recv(16) == b"ok":
-                        return True
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-            if time.monotonic() > deadline:
-                return False
-            time.sleep(0.2)
+        try:
+            with open(self.info_path, encoding="utf-8") as f:
+                info = json.load(f)
+            with socket.create_connection(("127.0.0.1", int(info["port"])), timeout=2) as conn:
+                conn.sendall(f"{info['token']} show\n".encode())
+                return conn.recv(16) == b"ok"
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
 
     # -------------------------------------------------------------- fermeture
     def close(self):

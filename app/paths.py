@@ -113,6 +113,22 @@ def find_tor():
     return find_binary("tor")
 
 
+def ascii_path(path):
+    """
+    `path` pour tor.exe, qui ne lit que l'alphabet du système : avec un nom d'utilisateur écrit dans un
+    autre (« Łukasz » sous un Windows français), il ne trouvait pas ses fichiers et ne démarrait jamais.
+    Windows donne aussi à chaque dossier un nom court, sans accents (« C:\\Users\\UKASZ~1 »).
+    """
+    path = str(path)
+    if sys.platform != "win32" or path.isascii():
+        return path
+    import ctypes
+
+    short = ctypes.create_unicode_buffer(1024)
+    length = ctypes.windll.kernel32.GetShortPathNameW(path, short, len(short))
+    return short.value if 0 < length < len(short) else path
+
+
 def find_lyrebird():
     """lyrebird : déguise le trafic vers les ponts Tor (obfs4, Snowflake, meek, WebTunnel)."""
     return find_binary("lyrebird")
@@ -127,21 +143,42 @@ def find_pt_config():
     return None
 
 
+def replace(source, target, attempts=15, pause=0.2):
+    """
+    os.replace, en insistant un peu : sous Windows, un antivirus (ou l'indexation) garde un
+    instant les fichiers qui viennent d'être écrits, et les déplacer est alors refusé.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return os.replace(source, target)
+        except PermissionError:
+            if attempt == attempts or sys.platform != "win32":
+                raise
+            time.sleep(pause)
+
+
 def open_in_file_manager(path):
-    """Ouvre le dossier (en sélectionnant le fichier si possible)."""
+    """
+    Ouvre le dossier, en sélectionnant le fichier si possible. Fichier déplacé ou supprimé entre-temps :
+    seulement son dossier. Renvoie False si lui non plus n'existe plus.
+    """
     import subprocess
 
     path = os.path.abspath(path)
+    folder = path if os.path.isdir(path) else os.path.dirname(path)
+    if not os.path.isdir(folder):
+        return False
     try:
         if sys.platform == "win32":
             if os.path.isfile(path):
-                subprocess.Popen(["explorer", "/select,", path])
+                # chemin toujours entre guillemets : l'explorateur s'arrêterait à la première virgule
+                subprocess.Popen(f'explorer /select,"{path}"')
             else:
-                os.startfile(path)  # type: ignore[attr-defined]
+                os.startfile(folder)  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", path] if os.path.isfile(path) else ["open", path])
+            subprocess.Popen(["open", "-R", path] if os.path.isfile(path) else ["open", folder])
         else:
-            folder = path if os.path.isdir(path) else os.path.dirname(path)
             subprocess.Popen(["xdg-open", folder])
     except OSError:
         pass
+    return True

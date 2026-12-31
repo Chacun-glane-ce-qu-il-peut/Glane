@@ -26,13 +26,16 @@ par le réseau Tor.
   | Audio | Original           | La piste audio telle quelle                                                 |
 
   La qualité liste les résolutions réellement disponibles ; l'appli prévient quand un réencodage
-  (lent) sera nécessaire, par exemple MP4 en 4K sur YouTube.
+  (lent) sera nécessaire, par exemple MP4 en 4K sur YouTube. Si le site ne propose plus la qualité
+  choisie au moment du téléchargement, la liste l'indique (« 720p au lieu de 1080p »).
 - **Liste de téléchargements** : panneau affiché / caché par le bouton « Téléchargements ». Les
   téléchargements s'enchaînent (1 à 3 en même temps), avec progression, débit et temps restant.
 - **Pause / reprise / annulation** : par élément ou pour toute la file. La reprise repart de l'octet
   où le téléchargement s'était arrêté. La file est enregistrée : si l'appli est fermée en plein
-  téléchargement, il suffit de cliquer sur « Tout reprendre » au prochain lancement. Un téléchargement
-  en erreur (coupure réseau…) se relance de la même façon.
+  téléchargement, il suffit de cliquer sur « Tout reprendre » au prochain lancement. Après une coupure
+  réseau, Glane attend et réessaie tout seul ; un téléchargement en erreur se relance de la même façon.
+- **Directs** : un direct s'enregistre jusqu'à ce qu'on l'arrête (ou qu'on ferme Glane) ; le fichier est
+  alors terminé et gardé.
 - **Playlists** : coche « Playlist entière », choisis un format, toutes les vidéos sont ajoutées à la file.
 - **Miniature et métadonnées** intégrées au fichier (pochette, titre, auteur, chapitres).
 - **Dossier de destination** modifiable ; un fichier existant n'est jamais écrasé (`Titre (2).mp4`).
@@ -179,15 +182,17 @@ seulement pour le livrer dans l'installeur (`tests/test_ci.py` y veille).
 | `app/gui.py`, `gui_queue.py`, `gui_settings.py` | Interface (customtkinter)                          |
 | `app/controller.py`    | Lien entre l'interface et le reste                                          |
 | `app/downloader.py`    | Encapsule yt-dlp : recherche, téléchargement, post-traitements ffmpeg       |
+| `app/ydl.py`           | Ce qui est changé à l'intérieur de yt-dlp (proxy toujours respecté, reprises) |
 | `app/presets.py`       | Traduit « type / format / qualité » en options yt-dlp                       |
 | `app/formatter.py`     | Mise en forme des infos et arbre des options (anytree)                      |
 | `app/queue_manager.py` | File d'attente : enchaînement, pause, reprise, sauvegarde                   |
+| `app/network.py`       | Connexion choisie (directe, Tor ou proxy) et circuits Tor                   |
 | `app/tor_proxy.py`     | Démarrage / arrêt de Tor                                                    |
 | `app/bridges.py`       | Ponts Tor : ponts intégrés, ponts collés, options de lyrebird               |
 | `app/updater.py`       | Mises à jour de l'appli (via l'installeur) et de yt-dlp                     |
 | `app/single_instance.py` | Une seule fenêtre : relancer Glane ramène celle déjà ouverte              |
 | `installer/glane.iss`  | Installeur Windows (Inno Setup) : installation et mises à jour              |
-| `app/settings.py`, `i18n.py`, `paths.py`, `net.py`, `theme.py`, `icons.py` | Réglages, textes, chemins, réseau, couleurs, icônes |
+| `app/settings.py`, `i18n.py`, `paths.py`, `net.py`, `theme.py`, `icons.py`, `screen.py` | Réglages, textes, chemins, requêtes web, couleurs, icônes, place sur l'écran |
 
 Les réglages, la file et le journal (`glane.log`) sont dans `%APPDATA%\Glane` (Windows),
 `~/Library/Application Support/Glane` (macOS) ou `~/.config/Glane` (Linux). L'appli s'appelait
@@ -209,9 +214,12 @@ downloading videos and music, with the ability to anonymize connections through 
   re-encoded with ffmpeg only when needed), MKV (best streams, no re-encoding), WebM, MP3
   (320 / 256 / 192 / 128 kbps), M4A, Opus, FLAC, WAV or the original audio track.
 - **Download list** in a panel that can be shown or hidden, downloads run one after another
-  (1 to 3 at once) with progress, speed and remaining time.
+  (1 to 3 at once) with progress, speed and remaining time. If the site no longer offers the chosen
+  quality, the list says so ("720p instead of 1080p").
 - **Pause / resume / cancel** per item or for the whole queue. Resuming continues from the byte
-  where the download stopped; the queue is saved, so it also survives closing the app.
+  where the download stopped; the queue is saved, so it also survives closing the app. After a
+  network cut, Glane waits and tries again by itself.
+- **Live streams** are recorded until you stop them (or close Glane); the file is then finished and kept.
 - **Playlists**, embedded **thumbnail and metadata**, configurable **download folder**; existing
   files are never overwritten.
 - **Anonymous connection**: by default the switch starts Tor in the background and shows the exit

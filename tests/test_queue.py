@@ -1,7 +1,9 @@
 # Tests de la file d'attente avec un faux Downloader (pas de réseau, pas de ffmpeg)
+import json
 import threading
 import time
 
+from app import queue_manager
 from app.downloader import Cancelled, DownloadFailed
 from app.queue_manager import ACTIVE, DONE, ERROR, PAUSED, DownloadItem, DownloadQueue
 
@@ -129,6 +131,67 @@ def test_error_then_retry(tmp_path):
     assert first.error == ""
 
 
+class Unplugged(FakeDownloader):
+    """Internet est coupé tant que `online` est faux."""
+    online = False
+
+    def download(self, item, proxy, cancel_event, on_update):
+        if not self.online:
+            self.started.append(item.title)
+            raise DownloadFailed("Failed to resolve 'x'", "unreachable")
+        return super().download(item, proxy, cancel_event, on_update)
+
+
+def test_short_network_cut_does_not_fail_the_whole_queue(tmp_path, monkeypatch):
+    """Une coupure de quelques secondes (ou la sortie de veille) mettait toutes les vidéos en erreur."""
+    monkeypatch.setattr(queue_manager, "NETWORK_WAITS", (1, 1, 1))
+    queue = make_queue(tmp_path, Unplugged())
+    items = make_items(5, tmp_path)
+    queue.add(items)
+    assert wait_for(lambda: items[0].phase == "wait" and items[0].eta == 1)
+    queue.downloader.online = True
+    assert wait_for(lambda: all(item.state == DONE for item in items))
+    assert queue.downloader.started.count("video0") == 2
+
+
+def test_network_that_does_not_come_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(queue_manager, "NETWORK_WAITS", (0, 0, 60))
+    queue = make_queue(tmp_path, Unplugged())
+    first, second = make_items(2, tmp_path)
+    queue.add([first, second])
+    assert wait_for(lambda: first.phase == "wait")
+    queue.pause(first.id)                                # la pause n'attend pas la fin du compte à rebours
+    assert wait_for(lambda: first.state == PAUSED and second.phase == "wait", timeout=3)
+    queue.remove(second.id)
+    assert wait_for(lambda: queue.snapshot() == [first], timeout=3)
+
+    monkeypatch.setattr(queue_manager, "NETWORK_WAITS", (0, 0))
+    queue.downloader.started.clear()
+    queue.resume(first.id)
+    assert wait_for(lambda: first.state == ERROR)
+    assert len(queue.downloader.started) == 3 and first.error.startswith("Site introuvable")
+
+
+def test_attempts_start_over_when_the_download_moves_forward(tmp_path, monkeypatch):
+    """Gros fichier, connexion fragile : un nombre de coupures limité en tout, même des heures plus tard."""
+    monkeypatch.setattr(queue_manager, "NETWORK_WAITS", (0, 0))
+
+    class Fragile(FakeDownloader):
+        def download(self, item, proxy, cancel_event, on_update):
+            self.started.append(proxy)
+            if item.downloaded >= 20_000_000:
+                return "/tmp/video.mp4"
+            on_update(downloaded=item.downloaded + 2_000_000)
+            raise DownloadFailed("HTTP Error 403: Forbidden")   # lien expiré : il faut en redemander un
+
+    for via, proxy in ((None, None), ("tor", "socks5h://a:x@127.0.0.1:9050")):
+        queue = DownloadQueue(Fragile(), proxy_for=lambda item: proxy, tor_attempts=3)
+        item = DownloadItem("http://x/1", "video", dict(SPEC), str(tmp_path), via=via)
+        queue.add(item)
+        assert wait_for(lambda: item.state == DONE)
+        assert len(queue.downloader.started) == 11
+
+
 def test_proxy_error_is_reported(tmp_path):
     def proxy_for(item):
         raise DownloadFailed("Tor n'est pas connecté")
@@ -221,8 +284,6 @@ def test_removed_video_is_not_retried_on_other_circuits(tmp_path):
 
 
 def test_old_queue_file_with_use_tor_is_still_read(tmp_path):
-    import json
-
     (tmp_path / "queue.json").write_text(json.dumps([
         {"id": "a1", "url": "http://x/1", "title": "ancien", "spec": SPEC, "dest_dir": str(tmp_path),
          "use_tor": True, "state": "paused"},
@@ -231,3 +292,75 @@ def test_old_queue_file_with_use_tor_is_still_read(tmp_path):
     ]))
     queue = make_queue(tmp_path)
     assert [item.via for item in queue.snapshot()] == ["tor", None]
+
+
+def test_damaged_entries_do_not_lose_the_rest_of_the_queue(tmp_path):
+    good = {"id": "a1", "url": "http://x/1", "title": "bon", "spec": SPEC, "dest_dir": str(tmp_path), "state": "paused"}
+    (tmp_path / "queue.json").write_text(json.dumps([
+        good,
+        None, "texte", {"id": "a2"}, {**good, "url": 5}, {**good, "dest_dir": ""}, {**good, "spec": {"kind": "video"}},
+        {**good, "via": "autre"},                        # jamais « en direct » par défaut
+        {**good, "id": "../../a3", "title": 5, "state": "inconnu", "progress": "x", "downloaded": -4, "total": [],
+         "thumbnail": 3, "duration": "long", "error": None, "part": "x", "added": None},
+    ]))
+    queue = make_queue(tmp_path)
+    first, second = queue.snapshot()
+    assert (first.id, first.title) == ("a1", "bon")
+    assert "/" not in second.id and second.title == "http://x/1" and second.state == PAUSED
+    assert (second.progress, second.downloaded, second.total, second.duration, second.part) == (0.0, 0, None, None, None)
+    assert queue.counts()[PAUSED] == 2                   # l'interface compte les états : un état inconnu la bloquait
+    queue.resume_all()
+    assert wait_for(lambda: all(item.state == DONE for item in queue.snapshot()))
+
+
+def test_queue_is_saved_whatever_it_contains(tmp_path):
+    """Un texte abîmé (une moitié d'emoji) empêchait d'enregistrer la file, et de lancer les téléchargements."""
+    queue = make_queue(tmp_path)
+    item, = make_items(1, tmp_path)
+    item.title, item.thumbnail = "Été 😀", "http://x/\ud83d.jpg"
+    queue.add(item)
+    assert wait_for(lambda: item.state == DONE)
+    queue.shutdown()  # attend la fin de l'enregistrement
+    saved, = make_queue(tmp_path).snapshot()
+    assert (saved.title, saved.thumbnail, saved.state) == (item.title, item.thumbnail, DONE)
+
+
+def test_unreadable_queue_file(tmp_path):
+    for content in ("", "{", '{"a": 1}', "null"):
+        (tmp_path / "queue.json").write_text(content)
+        assert make_queue(tmp_path).snapshot() == []
+
+
+def test_pausing_everything_saves_the_queue_once(tmp_path, monkeypatch):
+    """Un enregistrement par élément : 30 s d'attente pour 1000 vidéos."""
+    queue = make_queue(tmp_path, FakeDownloader(step=0.05))
+    items = make_items(50, tmp_path)
+    queue.add(items)
+    assert wait_for(lambda: items[0].state == ACTIVE)
+    saves, save = [], queue.save
+    monkeypatch.setattr(queue, "save", lambda: (saves.append(1), save()))
+    queue.pause_all()
+    assert len(saves) == 1
+    assert wait_for(lambda: all(item.state == PAUSED for item in items))
+    saves.clear()
+    queue.resume_all()
+    assert len(saves) == 1 and items[0].state == ACTIVE
+    queue.pause_all()
+
+
+def test_attempts_follow_the_connection_actually_used(tmp_path):
+    """Mode strict : un élément prévu en direct passe finalement par Tor, et a droit aux 12 essais."""
+    class Blocked(FakeDownloader):
+        def download(self, item, proxy, cancel_event, on_update):
+            self.started.append(proxy)
+            raise DownloadFailed("HTTP Error 403: Forbidden")
+
+    def proxy_for(item):
+        item.via = "tor"
+        return "socks5h://a:x@127.0.0.1:9050"
+
+    queue = DownloadQueue(Blocked(), proxy_for=proxy_for, tor_attempts=4)
+    item = make_items(1, tmp_path)[0]
+    queue.add(item)
+    assert wait_for(lambda: item.state == ERROR)
+    assert len(queue.downloader.started) == 4 and "4 circuits" in item.error

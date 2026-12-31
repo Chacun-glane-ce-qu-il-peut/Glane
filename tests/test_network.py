@@ -24,7 +24,7 @@ class FakeTor:
     def http_tunnel_url(self):
         return "http://127.0.0.1:9080" if self.running else None
 
-    def start(self, on_progress=None, bridges=None):
+    def start(self, on_progress=None, bridges=None, cancelled=None):
         self.running = True
         self.bridges = bridges
 
@@ -48,13 +48,20 @@ class FakeTor:
     ("http://proxy.example:8080", "http://proxy.example:8080"),
     ("https://moi:p%40ss@proxy.example:443", "https://moi:p%40ss@proxy.example:443"),
     ("[2001:db8::1]:1080", "socks5h://[2001:db8::1]:1080"),
+    # caractères spéciaux dans l'identifiant ou le mot de passe : codés, sinon ils couperaient l'adresse
+    ("socks5://moi:p[a]ss@serveur.example:1080", "socks5h://moi:p%5Ba%5Dss@serveur.example:1080"),
+    ("moi:a#b/c?d+e@serveur.example:1080", "socks5h://moi:a%23b%2Fc%3Fd%2Be@serveur.example:1080"),
+    ("http://moi:un@deux:trois@proxy.example:80", "http://moi:un%40deux%3Atrois@proxy.example:80"),
 ])
 def test_normalize_proxy(text, expected):
     assert normalize_proxy(text) == expected
 
 
 @pytest.mark.parametrize("text", ["", "   ", "serveur.example", "ftp://serveur.example:21",
-                                  "socks5://serveur.example:99999", "http://proxy.example:8080/chemin"])
+                                  "socks5://serveur.example:99999", "http://proxy.example:8080/chemin",
+                                  "socks5://serveur.example:abc", "http://ser veur.example:80", "://serveur:80",
+                                  # crochets mal placés (adresse IPv6)
+                                  "[::1:1080", "socks5://[abc]:1080", "http://[::1", "socks5://moi:x@[::1:1080"])
 def test_normalize_proxy_rejects_bad_addresses(text):
     with pytest.raises(NetworkError):
         normalize_proxy(text)
@@ -131,10 +138,10 @@ def test_real_proxy_round_trip(server, settings):
     seen = []
     listener = socks5_server(seen)
     try:
-        settings.set("custom_proxy", f"socks5://moi:secret@127.0.0.1:{listener.getsockname()[1]}")
+        settings.set("custom_proxy", f"socks5://m+o#i:secret@127.0.0.1:{listener.getsockname()[1]}")
         url = normalize_proxy(settings.get("custom_proxy"))
         infos = Downloader(settings).get_infos(server.url("clip.mp4").replace("127.0.0.1", "localhost"), url)
         assert infos["title"] == "clip"
-        assert seen and set(seen) == {"moi"}
+        assert seen and set(seen) == {"m+o#i"}  # l'identifiant arrive tel quel, caractères spéciaux compris
     finally:
         listener.close()
