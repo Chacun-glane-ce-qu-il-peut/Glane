@@ -23,7 +23,8 @@ log = logging.getLogger(__name__)
 
 TEMP_DIR_NAME = ".glane-tmp"
 LEGACY_TEMP_DIR_NAME = ".webviddl-tmp"  # ancien nom : fichiers partiels des téléchargements en pause
-OUTPUT_TEMPLATE = "%(title).150B.%(ext)s"
+# Windows réserve ces noms à des périphériques, même suivis d'une extension (« Nul.mp4 »)
+RESERVED_NAMES = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9]) *(\.|$)", re.IGNORECASE)
 # La vidéo existe-t-elle ? Mesuré via Tor (workflow de diagnostic, novembre 2026) : la
 # miniature répond 404 pour une vidéo inexistante et 200 sinon, quelle que soit la sortie
 # Tor ; oEmbed refuse la plupart des sorties Tor (403) et répond 400 pour une vidéo inexistante.
@@ -60,6 +61,10 @@ class DownloadFailed(Exception):
         self.video_id = video_id
 
 
+class LowerQuality(DownloadFailed):
+    """La qualité annoncée par la recherche manque : à redemander une fois (voir _PrepareJobPP)."""
+
+
 class Cancelled(DownloadCancelled):
     """Levée dans les hooks de yt-dlp pour interrompre proprement (pause / annulation)."""
 
@@ -91,9 +96,15 @@ ERROR_KINDS = (
     # majuscule : la page elle-même ; « unable to download video data » (un morceau de la
     # vidéo, pendant le téléchargement) peut se réessayer
     ("not_found", r"(?-i:Unable to download) [\w ]+: HTTP Error (404|410)\b|(playlist|channel) does not exist"),
+    # site ou vidéo protégés contre la copie (Netflix, Disney+...)
+    ("drm", r"DRM protect"),
+    # chaîne qui ne diffuse rien en ce moment
+    ("offline", r"is not currently live|\bis offline\b"),
     # la vidéo existe, mais personne ne peut la voir ainsi, quel que soit le circuit
-    ("unavailable", r"Private video|removed by the uploader|has been terminated|copyright claim"
-                    r"|members-only|Join this channel|Premium members|confirm your age|live event will begin"),
+    ("unavailable", r"Private video|(video|playlist) is private|removed by the uploader|removed for violating"
+                    r"|has been terminated|copyright claim|members-only|Join this channel|Premium members"
+                    r"|requires payment|confirm your age|live event (will begin|has ended)|Premieres in"
+                    r"|live stream recording is not available|will not be supported|primarily used for piracy"),
     # « This video is unavailable » de YouTube : vidéo inexistante... ou sortie Tor refusée
     ("youtube_unavailable", r"\[youtube\] [0-9A-Za-z_-]{11}: (Video|This video is) unavailable"),
     # site introuvable : faute de frappe dans l'adresse... ou sortie Tor en panne
@@ -108,7 +119,9 @@ ERROR_KINDS = (
               r"|File name too long)|\[WinError (2|3|5|19|21|32|206)\]"),
 )
 # erreurs pour lesquelles un autre circuit Tor ne changera rien
-PERMANENT_ERRORS = ("bad_link", "not_found", "unavailable", "disk_full", "local")
+PERMANENT_ERRORS = ("bad_link", "not_found", "drm", "offline", "unavailable", "disk_full", "local")
+# pannes de réseau : ça peut marcher un peu plus tard (« network » : voir failure)
+NETWORK_ERRORS = ("unreachable", "network")
 # identifiant de la vidéo dans les erreurs de yt-dlp pour YouTube : "[youtube] <id>: ..."
 YOUTUBE_ERROR_ID = r"\[youtube\] ([0-9A-Za-z_-]{11}):"
 
@@ -135,6 +148,12 @@ def failure(error):
     kind, video_id = classify_error(text)
     if kind in (None, "local") and ytdlp.disk_full():
         kind = "disk_full"
+    if kind is None:
+        lost = ytdlp.network_error(error)
+        if isinstance(lost, ytdlp.BypassesProxy):
+            kind = "local"
+        elif lost or "[download] Got error:" in text:  # yt-dlp a insisté (option « retries »), sans succès
+            kind = "network"
     return DownloadFailed(text.removeprefix("Postprocessing: "), kind, video_id)
 
 
@@ -150,7 +169,7 @@ def explain(error):
     kind = getattr(error, "kind", None)
     if kind == "unsupported":
         kind = "bad_link"
-    if kind in ("bad_link", "not_found", "unreachable", "disk_full"):
+    if kind in ("bad_link", "not_found", "drm", "offline", "unreachable", "network", "disk_full"):
         return t(f"err.{kind}")
     if kind == "unavailable":
         return t("err.unavailable", v=error)
@@ -279,28 +298,61 @@ class _UsableFormatsPP(PostProcessor):
         return [], info
 
 
+def output_template(folder, title):
+    """
+    Nom du fichier, sous la forme voulue par yt-dlp : le titre, coupé à 150 octets. Moins si le dossier
+    est profond : Windows refuse les chemins de plus de 259 caractères, et les fichiers partiels ont un
+    nom plus long que le fichier final (« titre.f137.mp4.part-Frag123.part »).
+    """
+    limit = 150
+    if sys.platform == "win32":
+        limit = max(40, min(limit, 259 - len(folder) - 60))
+    return f"{'_' if RESERVED_NAMES.match(title) else ''}%(title).{limit}B.%(ext)s"
+
+
 class _PrepareJobPP(PostProcessor):
     """
     Exécuté juste après le choix des formats, avant le téléchargement :
       - mémorise les formats choisis (pour reprendre exactement les mêmes après une pause)
-      - remonte le titre / la durée / la miniature à la file d'attente
+      - remonte le titre / la durée / la miniature / la vraie qualité à la file d'attente
+      - choisit le nom du fichier, une fois le titre connu
       - signale un direct : il s'enregistre jusqu'à ce qu'on l'arrête
+    `picky` : lève LowerQuality si la qualité annoncée par la recherche manque.
     """
 
-    def __init__(self, ydl, item, tracker):
+    def __init__(self, ydl, item, tracker, picky=False):
         super().__init__(ydl)
         self.item = item
         self.tracker = tracker
+        self.picky = picky
 
     @classmethod
     def pp_key(cls):
         return "PrepareJob"
 
+    def check_quality(self, formats):
+        """
+        YouTube ne donne pas toujours toutes les qualités : une vidéo choisie en 1080p arrivait parfois en
+        360p, toujours affichée « 1080p ». Faute de mieux, on la prend, mais en disant sa vraie qualité.
+        """
+        spec = self.item.spec
+        found, expected = presets.resolution(formats), spec.get("expected")
+        if spec["kind"] != "video" or not found:
+            return
+        label, instead_of = presets.quality_label(formats), None
+        if expected and found < expected * 0.95:  # (1072 au lieu de 1080 : la même qualité)
+            if self.picky:
+                raise LowerQuality(label)
+            instead_of = presets.resolution_label(expected)
+        self.item.spec = {**spec, "label": presets.make_label(spec["preset"], label), "instead_of": instead_of}
+
     def run(self, info):
-        self.tracker.set_formats(info.get("requested_formats") or [info])
+        formats = info.get("requested_formats") or [info]
+        self.tracker.set_formats(formats)
         part = self.item.part
         if part and part["id"] != info.get("id") and self.item.title != info.get("title"):
             raise DownloadFailed(t("err.page_changed"), "local")  # ce n'est plus la vidéo choisie
+        self.check_quality(formats)
         if part or info.get("playlist_index") is None:  # une seule vidéo (cas normal)
             if info.get("format_id"):
                 self.item.format_id = str(info["format_id"])
@@ -312,6 +364,8 @@ class _PrepareJobPP(PostProcessor):
             if info.get("thumbnail") and not self.item.thumbnail:
                 updates["thumbnail"] = info["thumbnail"]
             self.tracker.on_update(**updates)
+        params = self._downloader.params
+        params["outtmpl"]["default"] = output_template(params["paths"]["home"], str(info["title"]))
         if info.get("is_live"):
             if self.tracker.finish_event.is_set() and not self.tracker.live:
                 raise RecordingStopped()  # arrêt demandé avant même de commencer
@@ -319,7 +373,7 @@ class _PrepareJobPP(PostProcessor):
             self.tracker.on_update(live=True, downloaded=0, total=None)
             # Un direct ne se reprend pas : reconnecté, yt-dlp recommencerait le fichier à zéro et
             # perdrait ce qui est enregistré. Mieux vaut s'arrêter là (voir Downloader._run).
-            self._downloader.params["retries"] = 0
+            params["retries"] = 0
         return [], info
 
 
@@ -414,7 +468,7 @@ class _CompatRecodePP(FFmpegPostProcessor):
             raise PostProcessingError(t("err.recode", v=stderr.splitlines()[-1] if stderr else returncode))
 
         new_path = f"{stem}.mp4"
-        os.replace(output, new_path)
+        paths.replace(output, new_path)
         if os.path.abspath(new_path) != os.path.abspath(path):
             _remove_file(path)
         info["filepath"] = new_path
@@ -466,6 +520,22 @@ def make_temp_dir(dest_dir, item_id):
         except Exception:
             pass
     return folder
+
+
+def remove_partial_files(folder, format_id):
+    """
+    Avant de remplacer le format `format_id` : efface les fichiers commencés, que yt-dlp continuerait avec
+    les données du nouveau. Rien à craindre avec plusieurs formats (« 137+140 ») : leur nom est dans
+    celui des fichiers (« titre.f137.mp4.part »).
+    """
+    if "+" in format_id:
+        return
+    try:
+        for name in os.listdir(folder):
+            if re.search(r"\.(part(-Frag\d+(\.part)?)?|ytdl)$", name):
+                os.remove(os.path.join(folder, name))
+    except OSError as e:
+        raise local_failure(e) from e
 
 
 def remove_temp_dir(dest_dir, item_id):
@@ -733,21 +803,28 @@ class Downloader:
                 ytdlp.kill(process)
 
     def _download(self, item, proxy, tracker, temp_dir):
+        pinned, picky = bool(item.format_id), True
         try:
-            try:
-                info, cut = self._run(item, proxy, tracker, temp_dir, pinned=bool(item.format_id))
-            except DownloadFailed as e:
-                # Les formats mémorisés avant la pause n'existent plus : on en rechoisit
-                if not (item.format_id and "format is not available" in str(e).lower()):
-                    raise
-                item.format_id = None
-                info, cut = self._run(item, proxy, tracker, temp_dir, pinned=False)
+            while True:
+                try:
+                    info, cut = self._run(item, proxy, tracker, temp_dir, pinned, picky and not pinned)
+                    break
+                except LowerQuality as e:
+                    log.info("Qualité annoncée absente (%s proposé) : nouvel essai", e)
+                    picky = False
+                except DownloadFailed as e:
+                    # Les formats mémorisés avant la pause n'existent plus : on en rechoisit
+                    if not (pinned and "format is not available" in str(e).lower()):
+                        raise
+                    remove_partial_files(temp_dir, item.format_id)
+                    item.format_id, pinned = None, False
             final_path = self._collect_result(info, item.dest_dir)
         except (Cancelled, DownloadFailed) as e:
             return self._keep_raw_recording(item, tracker, e)
         remove_temp_dir(item.dest_dir, item.id)
         if cut:
-            raise DownloadFailed(t("err.live_cut", v=explain(cut), f=os.path.basename(final_path)), "local") from cut
+            reason = explain(cut).rstrip(".")
+            raise DownloadFailed(t("err.live_cut", v=reason, f=os.path.basename(final_path)), "local") from cut
         return final_path
 
     @staticmethod
@@ -770,7 +847,7 @@ class Downloader:
             return path
         raise DownloadFailed(t("err.live_raw", v=explain(error), f=os.path.basename(path)), "local") from error
 
-    def _run(self, item, proxy, tracker, temp_dir, pinned):
+    def _run(self, item, proxy, tracker, temp_dir, pinned, picky):
         spec = item.spec
         options = presets.format_options(spec)
         final_ext = presets.target_ext(spec)
@@ -780,9 +857,7 @@ class Downloader:
             "format_sort": [] if pinned else options["format_sort"],
             # Tout se passe dans le dossier temporaire de l'élément : aucun risque de
             # collision avec les fichiers de l'utilisateur ou un autre téléchargement.
-            "paths": {"home": temp_dir},
-            "outtmpl": {"default": OUTPUT_TEMPLATE},
-            "windowsfilenames": True,   # noms valides partout, en gardant les accents
+            "paths": {"home": temp_dir},  # (nom du fichier : voir _PrepareJobPP)
             "noplaylist": True,
             "continuedl": True,         # reprend les fichiers .part
             "updatetime": False,        # date du fichier = date du téléchargement
@@ -808,7 +883,7 @@ class Downloader:
         try:
             with ytdlp.Ydl(opts) as ydl:
                 ydl.add_post_processor(_UsableFormatsPP(ydl), when="pre_process")
-                ydl.add_post_processor(_PrepareJobPP(ydl, item, tracker), when="video")
+                ydl.add_post_processor(_PrepareJobPP(ydl, item, tracker, picky), when="video")
                 for pp in self._postprocessors(ydl, spec, tracker, embed_thumbnail):
                     ydl.add_post_processor(pp, when="post_process")
                 try:

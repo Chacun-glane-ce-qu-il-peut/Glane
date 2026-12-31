@@ -1,10 +1,14 @@
 # Lien faux ou sortie Tor refusée : nature des erreurs de yt-dlp
 import http.server
+import socket
 import threading
 
 import pytest
+from yt_dlp.networking.exceptions import TransportError
 
-from app.downloader import DownloadFailed, Downloader, classify_error, explain
+from app.downloader import DownloadFailed, Downloader, classify_error, explain, failure
+from app.net import _Quiet
+from app.ydl import Ydl
 
 
 @pytest.mark.parametrize("message, kind", [
@@ -20,6 +24,14 @@ from app.downloader import DownloadFailed, Downloader, classify_error, explain
     ("[youtube] dQw4w9WgXcQ: Video unavailable. This video has been removed by the uploader", "unavailable"),
     ("[youtube] dQw4w9WgXcQ: Sign in to confirm your age. This video may be inappropriate for some users.",
      "unavailable"),
+    ("[youtube] dQw4w9WgXcQ: This video has been removed for violating YouTube's Terms of Service", "unavailable"),
+    ("[youtube] dQw4w9WgXcQ: Premieres in 2 hours", "unavailable"),
+    ("[youtube] dQw4w9WgXcQ: This live stream recording is not available.", "unavailable"),
+    ("[Piracy] This website is no longer supported since it has been determined to be primarily used for piracy. "
+     "DO NOT open issues for it", "unavailable"),
+    ("[dailymotion] x: This video is DRM protected", "drm"),
+    ("[twitch:stream] chaine: The channel is not currently live", "offline"),
+    ("[picarto] chaine: Stream is offline", "offline"),
     ("[youtube] dQw4w9WgXcQ: Video unavailable. This content isn’t available.", "youtube_unavailable"),
     ("[youtube] aaaaaaaaaaa: This video is unavailable", "youtube_unavailable"),  # relevé via Tor
     ("[generic] video: Unable to download webpage: HTTPConnection(host='exmaple.org', port=80): "
@@ -83,10 +95,34 @@ def test_real_search_errors_are_classified(settings, web, path, kind):
     assert error.value.kind == kind
 
 
+def test_no_answer(settings):
+    """Site qui ne répond pas, Internet coupé... : ça peut marcher un peu plus tard."""
+    with socket.socket() as busy:          # port réservé, mais personne n'écoute
+        busy.bind(("127.0.0.1", 0))
+        with pytest.raises(DownloadFailed) as error:
+            Downloader(settings).get_infos(f"http://127.0.0.1:{busy.getsockname()[1]}/video.mp4")
+    assert error.value.kind == "network" and explain(error.value).startswith("Pas de réponse")
+
+
+def test_address_that_ignores_the_proxy(settings):
+    """Refusé par Glane lui-même : ce n'est pas une panne, réessayer n'y changerait rien."""
+    with Ydl({"proxy": "socks5h://127.0.0.1:9", "quiet": True, "logger": _Quiet()}) as ydl:
+        with pytest.raises(TransportError) as error:
+            ydl.urlopen("ftp://192.0.2.1/video.mp4")
+    assert failure(error.value).kind == "local"
+
+
 def test_text_that_is_not_a_link(settings):
     with pytest.raises(DownloadFailed) as error:
         Downloader(settings).get_infos("abc")
     assert error.value.kind == "bad_link"
+
+
+def test_copy_protected_site(settings):
+    """yt-dlp connaît ces sites : il refuse sans même s'y connecter, et essayer 12 circuits Tor n'y changerait rien."""
+    with pytest.raises(DownloadFailed) as error:
+        Downloader(settings).get_infos("https://www.disneyplus.com/play/x")
+    assert error.value.kind == "drm" and "DRM" in explain(error.value)
 
 
 # ------------------------------------------- la vidéo YouTube existe-t-elle ?

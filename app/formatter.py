@@ -211,8 +211,10 @@ class Formatter:
             preset_node = self.preset_node(node, name)
             for height, label in qualities:
                 selected = simulate(presets.make_spec("video", name, height=height))
-                label = self.quality_label(height, selected, label)
+                if height and selected:  # qualité réellement choisie : elle n'existe pas toujours dans ce format
+                    label = presets.quality_label(selected, label)
                 spec = presets.make_spec("video", name, height=height, quality_label=label)
+                spec["expected"] = presets.resolution(selected)
                 self.leaf(preset_node, spec, label, height, selected, duration)
             self.drop_duplicates(preset_node)
             if not preset_node.children:
@@ -302,25 +304,7 @@ class Formatter:
             best_fps[res] = max(best_fps.get(res, 0), fmt.get("fps") or 0)
         if any(res >= 240 for res in best_fps):
             best_fps = {res: fps for res, fps in best_fps.items() if res >= 144}
-        return [(res, self.resolution_label(res, best_fps[res])) for res in sorted(best_fps, reverse=True)]
-
-    def resolution_label(self, res, fps):
-        label = f"{res}p"
-        if fps and fps >= 50:
-            label += str(round(fps))
-        if res == 2160:
-            label += " (4K)"
-        return label
-
-    def quality_label(self, height, selected, fallback):
-        """Label d'une qualité d'après les flux réellement choisis (ex : 60 images/s ou non)."""
-        if height is None or not selected:
-            return fallback
-        videos = [fmt for fmt in selected if presets.has_video(fmt)]
-        fps = max((fmt.get("fps") or 0 for fmt in videos), default=0)
-        # résolution réellement obtenue (un format peut ne pas exister dans toutes les résolutions)
-        sides = [side for fmt in videos for side in (fmt.get("width"), fmt.get("height")) if side]
-        return self.resolution_label(min(sides) if sides else height, fps)
+        return [(res, presets.resolution_label(res, best_fps[res])) for res in sorted(best_fps, reverse=True)]
 
     def source_label(self, fmt):
         abr = fmt.get("abr") or (fmt.get("tbr") if fmt.get("vcodec") == "none" else None)

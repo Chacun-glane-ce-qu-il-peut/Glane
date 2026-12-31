@@ -178,6 +178,28 @@ def test_big_list_does_not_freeze_the_window(gui, monkeypatch):
     gui.set_queue_visible(False)
 
 
+def test_waiting_for_the_connection_is_shown(gui):
+    item = paused_items(gui, 1)[0]
+    item.state, item.phase, item.eta = "active", "wait", 5
+    assert gui.queue_panel.describe(item) == "Coupure réseau  ·  reprise dans 0:05"
+
+
+def test_missing_quality_is_shown_without_hiding_the_progress(gui):
+    from app.gui_queue import QueueRow
+
+    item = paused_items(gui, 1)[0]
+    item.spec = {**item.spec, "label": "MP4 · 360p", "instead_of": "1080p"}
+    item.state, item.phase, item.progress = "active", "download", 0.45
+    row = QueueRow(gui.queue_panel.list, item, gui.queue_panel)
+    try:
+        assert row.status.cget("text").startswith("MP4 · 360p · 45 %")
+        item.state = "done"
+        row.refresh()
+        assert row.status.cget("text").startswith("MP4 · 360p au lieu de 1080p · ")
+    finally:
+        row.destroy()
+
+
 def test_list_opens_inside_the_screen(gui, monkeypatch):
     """Fenêtre à droite de l'écran : elle se décale quand la liste s'ouvre, sinon ses boutons seraient dehors."""
     from app import screen

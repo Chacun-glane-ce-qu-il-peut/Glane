@@ -4,6 +4,8 @@
 # Une spec ressemble à :
 #   {"kind": "video", "preset": "mp4", "height": 1080, "abr": None, "label": "MP4 · 1080p"}
 #   {"kind": "audio", "preset": "mp3", "height": None, "abr": 320, "label": "MP3 · 320 kbps"}
+# Avec en plus "expected" : résolution annoncée par la recherche, quand on la connaît ; et "instead_of" :
+# la qualité choisie (« 1080p »), quand le site n'en propose plus qu'une moins bonne ("label" dit la vraie).
 #
 # Contrairement à un identifiant de format (137, 251...), une spec est valable pour
 # n'importe quelle vidéo : elle peut donc s'appliquer à toute une playlist.
@@ -28,17 +30,41 @@ THUMBNAIL_EXTS = {"mp3", "m4a", "mp4", "mkv", "opus", "flac"}
 THUMBNAIL_NEEDS_MUTAGEN = {"opus", "flac"}
 
 
+def make_label(preset, quality_label=""):
+    """« MP4 · 1080p »"""
+    return " · ".join(filter(None, (PRESET_NAMES.get(preset, preset.upper()), quality_label)))
+
+
 def make_spec(kind, preset, height=None, abr=None, quality_label=""):
-    label = PRESET_NAMES.get(preset, preset.upper())
-    if quality_label:
-        label = f"{label} · {quality_label}"
-    return {"kind": kind, "preset": preset, "height": height, "abr": abr, "label": label}
+    return {"kind": kind, "preset": preset, "height": height, "abr": abr, "label": make_label(preset, quality_label)}
 
 
 def is_valid(spec):
     """Vrai pour une spec utilisable (celle lue dans queue.json peut être abîmée)."""
     return (isinstance(spec, dict) and spec.get("kind") in ("video", "audio") and spec.get("preset") in PRESET_NAMES
-            and all(spec.get(key) is None or isinstance(spec[key], int) for key in ("height", "abr")))
+            and all(spec.get(key) is None or isinstance(spec[key], (int, float))
+                    for key in ("height", "abr", "expected")))
+
+
+def resolution(formats):
+    """Résolution des flux choisis (le plus petit côté : 1080 aussi pour une vidéo verticale), None si inconnue."""
+    sides = [side for fmt in formats or [] if has_video(fmt) for side in (fmt.get("width"), fmt.get("height")) if side]
+    return min(sides, default=None)
+
+
+def resolution_label(res, fps=None):
+    label = f"{res}p"
+    if fps and fps >= 50:
+        label += str(round(fps))
+    if res == 2160:
+        label += " (4K)"
+    return label
+
+
+def quality_label(formats, fallback=None):
+    """Label de la qualité des flux choisis (« 1080p60 »), `fallback` si leur résolution est inconnue."""
+    res = resolution(formats)
+    return resolution_label(res, max(fmt.get("fps") or 0 for fmt in formats)) if res else fallback
 
 
 def format_options(spec):

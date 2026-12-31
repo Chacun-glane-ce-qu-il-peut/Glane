@@ -1,26 +1,128 @@
 # yt-dlp adapté à Glane : ce qu'il faut changer à l'intérieur de yt-dlp pour que Tor / le proxy soit
-# toujours respecté et que les programmes qu'il lance (ffmpeg...) puissent être arrêtés.
+# toujours respecté, que les programmes qu'il lance (ffmpeg...) puissent être arrêtés, et que rien
+# d'inhabituel dans les infos d'une vidéo ne fasse échouer le téléchargement.
 import contextlib
 import os
 import threading
 
 from yt_dlp import YoutubeDL
-from yt_dlp.networking.exceptions import TransportError
+from yt_dlp.downloader import FileDownloader
+from yt_dlp.downloader import http as http_downloader
+from yt_dlp.downloader.fragment import FragmentFD
+from yt_dlp.networking import Request
+from yt_dlp.networking.exceptions import CertificateVerifyError, HTTPError, TransportError
 from yt_dlp.postprocessor import FFmpegExtractAudioPP, FFmpegVideoRemuxerPP
 from yt_dlp.utils import DownloadCancelled, Popen, prepend_extension
 
-from app import net
+from app import net, paths
 from app.i18n import t
+
+
+def without_half_emojis(value):
+    """
+    `value` (texte, liste ou dictionnaire, modifiés sur place) sans moitiés d'emoji : certains sites
+    coupent un titre ou une description en plein milieu d'un emoji, et le caractère qui reste ne peut
+    être écrit nulle part (nom du fichier, métadonnées...) : le téléchargement échouait.
+    """
+    if isinstance(value, str):
+        return value if value.isascii() else value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "ignore")
+    if isinstance(value, (dict, list)):
+        for key, content in list(value.items() if isinstance(value, dict) else enumerate(value)):
+            cleaned = without_half_emojis(content)
+            if cleaned is not content:
+                value[key] = cleaned
+    return value
+
+
+class BypassesProxy(TransportError):
+    """Adresse refusée : elle ignorerait le proxy (ftp://, rtmp://...)."""
 
 
 class Ydl(YoutubeDL):
     """YoutubeDL qui, avec un proxy, refuse les adresses qui l'ignoreraient au lieu d'y aller en direct."""
 
+    def process_ie_result(self, ie_result, *args, **kwargs):  # toutes les infos trouvées passent par ici
+        return super().process_ie_result(without_half_emojis(ie_result), *args, **kwargs)
+
     def urlopen(self, req):
         url = req if isinstance(req, str) else getattr(req, "url", None) or req.full_url
         if self.params.get("proxy") and net.bypasses_proxy(url):
-            raise TransportError(t("err.bypasses_proxy"))
+            raise BypassesProxy(t("err.bypasses_proxy"))
         return super().urlopen(req)
+
+
+def network_error(error):
+    """
+    La panne de réseau à l'origine d'une erreur de yt-dlp (coupure, site qui ne répond pas...), None si
+    elle vient d'ailleurs (réponse du site, certificat refusé...). yt-dlp la range à plusieurs endroits.
+    """
+    caught = (getattr(error, "exc_info", None) or (None, None))[1]
+    for e in (error, caught, getattr(error, "cause", None), getattr(caught, "cause", None)):
+        if isinstance(e, TransportError) and not isinstance(e, CertificateVerifyError):
+            return e
+    return None
+
+
+# --------------------------------------------- reprise d'un fichier déjà complet
+# Une pause au moment où la fin d'un fichier (ou d'un morceau) arrive le laisse complet, mais sous son nom
+# de fichier partiel. À la reprise, le site répond qu'il n'y a rien après (erreur 416), et yt-dlp redemande
+# le fichier entier pour comparer les tailles... mais avec les mêmes en-têtes, partagés entre ses deux
+# demandes : encore 416, pour toujours. Une copie par demande suffit.
+class _OwnHeadersRequest(Request):
+    def __init__(self, url, data=None, headers=None, *args, **kwargs):
+        super().__init__(url, data, headers and headers.copy(), *args, **kwargs)
+
+
+http_downloader.Request = _OwnHeadersRequest
+
+
+# ------------------------------------------------- vidéos en morceaux (HLS, DASH)
+# Quand un morceau reste impossible à télécharger, yt-dlp s'en passe et continue : une coupure de
+# quelques secondes donnait une vidéo « terminée »... dont il manquait la moitié. Ici le téléchargement
+# s'arrête, et reprendra à ce morceau. Sauf si le site répond que ce morceau n'existe pas (le dernier est
+# parfois compté en trop) : on s'en passe, tant qu'il en manque très peu.
+MISSING_PIECES = 3
+MISSING_SHARE = 0.01
+
+_read_fragment = FragmentFD._read_fragment
+
+
+def _read_or_stop(self, ctx):
+    content = _read_fragment(self, ctx)
+    if content is not None or ctx.get("live"):
+        return content
+    error = ctx.get("last_error")
+    ctx["missing"] = ctx.get("missing", 0) + 1
+    if (isinstance(error, HTTPError) and error.status == 404
+            and ctx["missing"] <= max(MISSING_PIECES, (ctx.get("total_frags") or 0) * MISSING_SHARE)):
+        return None
+    raise TransportError(f"piece {ctx['fragment_index']} not received ({error or 'connection lost'})")
+
+
+FragmentFD._read_fragment = _read_or_stop
+
+# yt-dlp ne ferme le fichier que si tout s'est bien passé. Après une pause, un retrait ou une erreur, il
+# restait ouvert jusqu'à un prochain nettoyage de la mémoire : Windows refusait alors de lui donner son
+# nom à la fin de la reprise, ou de l'effacer.
+_prepare_frag_download = FragmentFD._prepare_frag_download
+
+
+def _prepare_and_note(self, ctx):
+    _prepare_frag_download(self, ctx)
+    self.__dict__.setdefault("opened", []).append(ctx["dest_stream"])
+
+
+def _download_and_close(self, *args, **kwargs):
+    try:
+        return FileDownloader.download(self, *args, **kwargs)
+    finally:
+        for stream in self.__dict__.pop("opened", ()):
+            with contextlib.suppress(OSError):  # disque plein : l'erreur est déjà connue
+                stream.close()
+
+
+FragmentFD._prepare_frag_download = _prepare_and_note
+FragmentFD.download = _download_and_close
 
 
 # ------------------------------------------------- programmes lancés par yt-dlp
@@ -145,12 +247,13 @@ class _WholeFiles:
     """
 
     def real_run_ffmpeg(self, input_path_opts, output_path_opts, **kwargs):
-        partial = [(prepend_extension(path, "partial") if path else path, opts) for path, opts in output_path_opts]
+        outputs = list(output_path_opts)
+        partial = [(prepend_extension(path, "partial") if path else path, opts) for path, opts in outputs]
         try:
             result = super().real_run_ffmpeg(input_path_opts, partial, **kwargs)
-            for (written, _), (path, _) in zip(partial, output_path_opts):
+            for (written, _), (path, _) in zip(partial, outputs):
                 if path:
-                    os.replace(written, path)
+                    paths.replace(written, path)
             return result
         except BaseException:
             for written, _ in partial:

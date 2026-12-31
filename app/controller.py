@@ -96,7 +96,7 @@ class Controller:
                         raise DownloadFailed(t("err.tor_youtube_refused", n=len(routes))) from e
                     if via == TOR:
                         raise DownloadFailed(t("err.tor_blocked", v=e, n=len(routes))) from e
-                    raise
+                    raise DownloadFailed(explain(e)) from e
                 self.gui.call(self.gui.set_search_text, t("search.tor_retry", i=attempt + 1, n=len(routes)), token)
 
     def _give_up(self, error, via, proxy, doubts):

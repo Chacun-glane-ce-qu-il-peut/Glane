@@ -78,6 +78,7 @@ STRINGS = {
     "q.source": ("Source (~{v} kbps)", "Source (~{v} kbps)"),
     "q.source_plain": ("Source", "Source"),
     "q.kbps": ("{v} kbps", "{v} kbps"),
+    "q.instead": ("{v} au lieu de {w}", "{v} instead of {w}"),
 
     # --- file de téléchargement ---
     "queue.title": ("Téléchargements", "Downloads"),
@@ -106,6 +107,7 @@ STRINGS = {
     "state.removing": ("Annulation…", "Cancelling…"),
     "state.interrupted": ("Interrompu · {v}", "Interrupted · {v}"),
     "phase.extract": ("Préparation…", "Preparing…"),
+    "phase.wait": ("Coupure réseau  ·  reprise dans {v}", "Connection lost  ·  retrying in {v}"),
     "phase.download": ("Téléchargement", "Downloading"),
     "phase.recording": ("Enregistrement du direct", "Recording live"),
     "phase.part": ("fichier {i}/{n}", "file {i}/{n}"),
@@ -142,7 +144,14 @@ STRINGS = {
                                 "The video seems to exist, but YouTube refused the {n} Tor exits tried. "
                                 "Try again later, or without Tor."),
     "err.unavailable": ("Vidéo inaccessible : {v}", "Video not accessible: {v}"),
-    "err.unreachable": ("Site introuvable : vérifie l'adresse du lien.", "Site not found: check the link's address."),
+    "err.drm": ("Protégé contre la copie (DRM) : impossible à télécharger.",
+                "Copy-protected (DRM): it cannot be downloaded."),
+    "err.offline": ("Cette chaîne n'est pas en direct pour le moment : réessaie pendant un direct.",
+                    "This channel is not live right now: try again during a live stream."),
+    "err.unreachable": ("Site introuvable : vérifie l'adresse du lien, et ta connexion à Internet.",
+                        "Site not found: check the link's address, and your Internet connection."),
+    "err.network": ("Pas de réponse : connexion ou proxy en panne, ou site indisponible.",
+                    "No answer: the connection or the proxy is down, or the site is unavailable."),
     "err.proxy_off": ("Ton proxy n'est pas connecté. Active-le puis réessaie : ce qui a commencé par le proxy ne "
                       "continue jamais en direct.",
                       "Your proxy is not connected. Turn it on and retry: what started through the proxy never goes "

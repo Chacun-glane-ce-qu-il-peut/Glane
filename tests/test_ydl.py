@@ -1,6 +1,8 @@
 # yt-dlp adapté à Glane : rien ne contourne Tor ou le proxy, et les programmes qu'il lance
 # (ffmpeg...) s'arrêtent quand on le demande.
+import copy
 import http.server
+import os
 import socket
 import sys
 import threading
@@ -144,6 +146,42 @@ def test_sizes_are_computed_without_any_connection(settings, trap):
     mp4 = tree.children[0].children[0]
     assert [(leaf.label, leaf.filesize) for leaf in mp4.children] == [("720p", 720_000), ("360p", 360_000)]
     assert visits == []
+
+
+# ------------------------------------------------------------------ textes abîmés
+HALF_EMOJI = "\ud83d"  # ce qui reste d'un emoji quand un site coupe un titre en plein milieu
+
+
+def test_half_emojis_are_removed():
+    texts = {"abc": "abc", "été 😀": "été 😀", "Chat" + HALF_EMOJI: "Chat", HALF_EMOJI + "日本": "日本",
+             HALF_EMOJI: "", "a" + HALF_EMOJI + "\ude00": "a😀"}      # les deux moitiés réunies : un vrai emoji
+    assert {text: ytdlp.without_half_emojis(text) for text in texts} == texts
+    info = {"title": "a" + HALF_EMOJI, "chapters": [{"title": HALF_EMOJI + "b", "start_time": 0}], "formats": None}
+    ytdlp.without_half_emojis(info)
+    assert info == {"title": "a", "chapters": [{"title": "b", "start_time": 0}], "formats": None}
+
+
+def test_download_with_half_emojis_everywhere(settings, server, tmp_path, monkeypatch):
+    """Ni le nom du fichier, ni les métadonnées données à ffmpeg ne peuvent contenir un caractère incomplet."""
+    page = {"id": "x", "title": "Chat" + HALF_EMOJI, "description": "Un chat " + HALF_EMOJI, "uploader": HALF_EMOJI,
+            "artists": ["Moi" + HALF_EMOJI], "chapters": [{"start_time": 0, "end_time": 5, "title": "Un" + HALF_EMOJI}],
+            "formats": [{"format_id": "a", "url": server.url("clip.mp4"), "ext": "mp4",
+                         "vcodec": "h264", "acodec": "aac"}]}
+    monkeypatch.setattr(GenericIE, "_real_extract", lambda self, url: copy.deepcopy(page))
+    item = DownloadItem("http://127.0.0.1/page", "x", presets.make_spec("video", "mp4"), str(tmp_path / "videos"))
+    path = Downloader(settings).download(item, None, threading.Event(), lambda **fields: None)
+    assert os.listdir(item.dest_dir) == ["Chat.mp4"] == [os.path.basename(path)]
+
+
+@pytest.mark.parametrize("container", [list, iter])
+def test_playlist_titles_with_half_emojis(settings, monkeypatch, container):
+    monkeypatch.setattr(GenericIE, "_real_extract", lambda self, url: {
+        "_type": "playlist", "id": "p", "title": "Liste" + HALF_EMOJI,
+        "entries": container([{"_type": "url", "url": f"http://127.0.0.1/{n}", "title": f"Vidéo {n} {HALF_EMOJI}"}
+                              for n in range(2)])})
+    infos = Formatter().filter_infos(Downloader(settings).get_infos("http://127.0.0.1/p", playlist=True), True)
+    assert infos["title"] == "Liste"
+    assert [entry["title"] for entry in infos["entries"]] == ["Vidéo 0 ", "Vidéo 1 "]
 
 
 # --------------------------------------------------------- programmes lancés par yt-dlp

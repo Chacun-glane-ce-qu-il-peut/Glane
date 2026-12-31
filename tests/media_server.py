@@ -3,6 +3,7 @@
 # sans dépendre d'Internet.
 import http.server
 import os
+import re
 import subprocess
 import threading
 import time
@@ -98,6 +99,16 @@ def build_media(folder, duration=8):
     # un fichier unique vidéo + audio (lien direct)
     _ffmpeg("-i", out("v_h264_360.mp4"), "-i", out("a_aac.m4a"), "-c", "copy", out("clip.mp4"))
 
+    # la même vidéo en morceaux d'une demi-seconde (HLS)
+    _ffmpeg("-i", out("clip.mp4"), *x264, "-g", "12", "-keyint_min", "12", "-sc_threshold", "0", "-c:a", "copy",
+            "-hls_time", "0.48", "-hls_list_size", "0", "-hls_segment_filename", out("piece%02d.ts"), out("pieces.m3u8"))
+
+    variant = '#EXT-X-STREAM-INF:BANDWIDTH={0}000,RESOLUTION={1},CODECS="avc1.64001f,mp4a.40.2"\npieces.m3u8?{0}\n'
+    low, high = variant.format(600, "640x360"), variant.format(1500, "1280x720")
+    for name, variants in (("master.m3u8", low + high), ("master_360.m3u8", low)):
+        with open(out(name), "w", encoding="utf-8") as f:
+            f.write("#EXTM3U\n" + variants)
+
     # une page web avec une vidéo, un titre et une miniature ; un flux RSS = une playlist
     _ffmpeg("-i", out("v_h264_720.mp4"), "-frames:v", "1", "-q:v", "3", out("thumb.jpg"))
     with open(out("page.html"), "w", encoding="utf-8") as f:
@@ -116,6 +127,11 @@ def build_media(folder, duration=8):
             b_h264_360=bitrate("v_h264_360.mp4"), b_h264_720=bitrate("v_h264_720.mp4"),
             b_vp9_720=bitrate("v_vp9_720.webm"), b_vp9_1080=bitrate("v_vp9_1080.webm"),
             b_aac=bitrate("a_aac.m4a"), b_opus=bitrate("a_opus.webm")))
+    # le même quand le site ne propose plus que la plus petite qualité
+    with open(out("manifest.mpd"), encoding="utf-8") as f:
+        poor = re.sub(r'<Representation id="(h264-720|vp9-\d+)".*?</Representation>', "", f.read(), flags=re.S)
+    with open(out("manifest_360.mpd"), "w", encoding="utf-8") as f:
+        f.write(poor)
     return folder
 
 
@@ -129,6 +145,14 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = self.translate_path(self.path.split("?")[0])
+        if self.server.swaps.get(os.path.basename(path)):
+            path = os.path.join(self.directory, self.server.swaps[os.path.basename(path)].pop(0))
+        error = self.server.errors.get(os.path.basename(path))
+        if error is not None:
+            self.close_connection = True
+            if error:
+                self.send_error(error)
+            return
         if not os.path.isfile(path):
             self.send_error(404)
             return
@@ -251,7 +275,11 @@ class LiveServer:
 
 
 class MediaServer:
-    """with MediaServer(folder, rate=200_000) as server: server.url('clip.mp4')"""
+    """
+    with MediaServer(folder, rate=200_000) as server: server.url('clip.mp4')
+    `errors` : {fichier: code HTTP à répondre}, 0 pour couper la connexion sans répondre.
+    `swaps` : {fichier: [ceux à donner à sa place, l'un après l'autre]}.
+    """
 
     def __init__(self, folder, rate=0, port=0):
         self.folder = folder
@@ -260,6 +288,8 @@ class MediaServer:
         self.httpd.daemon_threads = True
         self.httpd.rate = rate
         self.httpd.requests = []
+        self.httpd.errors = self.errors = {}
+        self.httpd.swaps = self.swaps = {}
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
 
     @property

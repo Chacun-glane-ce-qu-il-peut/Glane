@@ -10,13 +10,26 @@ import time
 import uuid
 
 from app import presets
-from app.downloader import PERMANENT_ERRORS, Cancelled, DownloadFailed, explain, keep_recording, remove_temp_dir
+from app.downloader import (
+    NETWORK_ERRORS,
+    PERMANENT_ERRORS,
+    Cancelled,
+    DownloadFailed,
+    explain,
+    keep_recording,
+    remove_temp_dir,
+)
 from app.i18n import t
 
 log = logging.getLogger(__name__)
 
 QUEUED, ACTIVE, PAUSED, DONE, ERROR = "queued", "active", "paused", "done", "error"
 STATES = (QUEUED, ACTIVE, PAUSED, DONE, ERROR)
+
+# Sans réponse (coupure, box qui redémarre, ordinateur qui sort de veille...), on réessaie après ces
+# pauses, en secondes : une coupure de quelques secondes mettait toute la file en erreur.
+NETWORK_WAITS = (5, 10, 20, 30, 60, 60)
+REAL_PROGRESS = 1024 * 1024  # octets reçus depuis le dernier échec : ça marchait, on repart pour autant d'essais
 
 # champs enregistrés dans queue.json
 PERSISTED = ("id", "url", "title", "spec", "dest_dir", "via", "state", "progress", "downloaded", "total",
@@ -281,25 +294,40 @@ class DownloadQueue:
         """
         Lance le téléchargement. Via Tor, un échec vient souvent de l'adresse de sortie
         (refusée par le site) : proxy_for donne un nouveau circuit à chaque tentative.
+        Sinon, on ne réessaie qu'après une coupure (voir NETWORK_WAITS).
         """
-        attempt = 0
+        attempt, received = 0, item.downloaded
         while True:
             attempt += 1
             proxy = self.proxy_for(item)
-            attempts = self.tor_attempts if item.via == "tor" else 1  # après : proxy_for peut changer `via`
             try:
                 return self.downloader.download(item, proxy, item.cancel_event,
                                                 lambda **fields: self._update(item, **fields))
             except DownloadFailed as e:
                 if item.cancel_event.is_set():
                     raise Cancelled() from None
-                if getattr(e, "kind", None) in PERMANENT_ERRORS:
+                kind = getattr(e, "kind", None)
+                if kind in PERMANENT_ERRORS:
                     raise DownloadFailed(explain(e)) from e  # vidéo supprimée, privée... : inutile d'insister
-                if attempt >= attempts:
-                    if attempts > 1:
-                        raise DownloadFailed(t("err.tor_blocked", v=e, n=attempts)) from e
-                    raise
-                log.info("Échec via Tor (%s), nouvel essai par un autre circuit", e)
+                progressed = item.downloaded >= received + REAL_PROGRESS
+                if progressed:
+                    attempt, received = 1, item.downloaded
+                if item.via == "tor":  # à lire après proxy_for, qui peut le changer
+                    if attempt >= self.tor_attempts:
+                        raise DownloadFailed(t("err.tor_blocked", v=e, n=attempt)) from e
+                    log.info("Échec via Tor (%s), nouvel essai par un autre circuit", e)
+                elif (kind in NETWORK_ERRORS or progressed) and attempt <= len(NETWORK_WAITS):
+                    log.info("Téléchargement coupé (%s), nouvel essai dans %s s", e, NETWORK_WAITS[attempt - 1])
+                    self._wait(item, NETWORK_WAITS[attempt - 1])
+                else:
+                    raise DownloadFailed(explain(e)) from e
+
+    def _wait(self, item, seconds):
+        """Compte à rebours avant un nouvel essai, que la pause et le retrait interrompent."""
+        for left in range(seconds, 0, -1):
+            self._update(item, phase="wait", step="", speed=None, eta=left)
+            if item.cancel_event.wait(1):
+                raise Cancelled()
 
     def _work(self, item):
         path, state, error = None, PAUSED, ""
@@ -343,7 +371,7 @@ class DownloadQueue:
             tmp = self.store_path + ".tmp"
             try:
                 with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(data, f, ensure_ascii=False, indent=1)
+                    json.dump(data, f, indent=1)  # accents codés (\u00e9) : aucun texte n'est impossible à écrire
                 os.replace(tmp, self.store_path)
             except OSError as e:
                 log.warning("Impossible d'enregistrer la file : %s", e)

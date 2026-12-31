@@ -201,6 +201,8 @@ class QueuePanel(CTkFrame):
                 if item.eta is not None:
                     text += "  ·  " + t("phase.eta", v=formatter.formate_duration(item.eta))
             return text
+        if item.phase == "wait":
+            return t("phase.wait", v=formatter.formate_duration(item.eta or 0))
         return t("phase.extract")
 
 
@@ -270,7 +272,10 @@ class QueueRow(CTkFrame):
             self.fitted_title = (item.title, width)
             self.title.configure(text=theme.fit_text(item.title, theme.font(13, bold=True), width))
 
-        status = f"{item.spec.get('label', '')}  ·  {self.panel.describe(item)}"
+        label = item.spec.get("label", "")
+        if item.spec.get("instead_of") and item.state != ACTIVE:  # en cours : la progression d'abord
+            label = t("q.instead", v=label, w=item.spec["instead_of"])
+        status = f"{label}  ·  {self.panel.describe(item)}"
         if item.state == ERROR:
             # une erreur s'affiche en entier, sur plusieurs lignes si besoin
             theme.update(self.status, text=theme.fit_text(status, theme.font(12), width * 4), wraplength=width,
