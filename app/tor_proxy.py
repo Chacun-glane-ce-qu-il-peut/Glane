@@ -111,14 +111,15 @@ class TorProxy:
 
     def command(self, tor_path, data_dir, torrc, bridges=None):
         """Ligne de commande de Tor (séparée pour pouvoir la tester avec un vrai Tor)."""
+        data_dir, torrc = paths.ascii_path(data_dir), paths.ascii_path(torrc)
         cmd = [tor_path,
                # configuration vide à nous : un torrc laissé par une autre installation de
                # Tor (ponts, pays exclus...) ne s'applique jamais à Glane
-               "-f", str(torrc), "--defaults-torrc", str(torrc),
+               "-f", torrc, "--defaults-torrc", torrc,
                # ports choisis par Tor lui-même parmi les libres (lus dans sa sortie) : aucun
                # conflit avec un Tor Browser (9150), un service Tor (9050) ou autre
                "--SocksPort", "auto", "--HTTPTunnelPort", "auto",
-               "--DataDirectory", str(data_dir), "--Log", "notice stdout",
+               "--DataDirectory", data_dir, "--Log", "notice stdout",
                # Tor s'arrête de lui-même si Glane disparaît (plantage, arrêt forcé, mise à
                # jour) : sinon il resterait ouvert, à occuper notre dossier de données
                "--__OwningControllerProcess", str(os.getpid())]

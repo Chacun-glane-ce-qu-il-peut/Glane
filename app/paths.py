@@ -113,6 +113,22 @@ def find_tor():
     return find_binary("tor")
 
 
+def ascii_path(path):
+    """
+    `path` pour tor.exe, qui ne lit que l'alphabet du système : avec un nom d'utilisateur écrit dans un
+    autre (« Łukasz » sous un Windows français), il ne trouvait pas ses fichiers et ne démarrait jamais.
+    Windows donne aussi à chaque dossier un nom court, sans accents (« C:\\Users\\UKASZ~1 »).
+    """
+    path = str(path)
+    if sys.platform != "win32" or path.isascii():
+        return path
+    import ctypes
+
+    short = ctypes.create_unicode_buffer(1024)
+    length = ctypes.windll.kernel32.GetShortPathNameW(path, short, len(short))
+    return short.value if 0 < length < len(short) else path
+
+
 def find_lyrebird():
     """lyrebird : déguise le trafic vers les ponts Tor (obfs4, Snowflake, meek, WebTunnel)."""
     return find_binary("lyrebird")

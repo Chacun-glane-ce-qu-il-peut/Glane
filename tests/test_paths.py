@@ -1,10 +1,13 @@
-# Tests de app/paths.py : ouverture du dossier d'une vidéo, déplacement de fichiers
+# Tests de app/paths.py : ouverture du dossier d'une vidéo, déplacement de fichiers, chemins pour Tor
+import ctypes
 import os
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 from app import paths
+from app.tor_proxy import TorProxy
 
 
 @pytest.fixture
@@ -58,3 +61,23 @@ def test_replace_insists_on_windows(tmp_path, monkeypatch, platform, failures, m
             paths.replace(source, target, pause=0)
     assert target.exists() == moved
     assert len(attempts) == {"win32": min(failures + 1, 15), "linux": 1}[platform]
+
+
+def test_tor_gets_paths_it_can_read(tmp_path, monkeypatch):
+    """Sous Windows, tor.exe n'ouvre pas un dossier dont le nom est écrit dans un autre alphabet."""
+    folder = tmp_path / "Łukasz Жук"
+    folder.mkdir()
+    assert os.path.samefile(paths.ascii_path(folder), folder)      # avec le vrai Windows, dans le workflow
+
+    def short_name(path, buffer, size):
+        buffer.value = path.replace("Łukasz Жук", "UKASZ~1")
+        return len(buffer.value)
+
+    monkeypatch.setattr(paths.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=SimpleNamespace(GetShortPathNameW=short_name)),
+                        raising=False)
+    command = TorProxy().command("tor.exe", folder / "tor", folder / "torrc")
+    assert all(argument.isascii() for argument in command) and str(tmp_path / "UKASZ~1" / "tor") in command
+    assert paths.ascii_path("C:\\Users\\Marie") == "C:\\Users\\Marie"
+    monkeypatch.setattr(ctypes.windll.kernel32, "GetShortPathNameW", lambda *args: 0)   # pas de nom court : tant pis
+    assert paths.ascii_path(folder) == str(folder)
