@@ -310,9 +310,9 @@ class SettingsDialog(CTkToplevel):
             self.bridge_result.configure(text=str(e), text_color=theme.ERROR)
 
     def bridges_changed(self):
-        # un Tor déjà connecté garde ses anciens ponts : on le coupe pour qu'il reparte avec les nouveaux
-        if self.gui.controller.network.active == TOR:
-            self.gui.controller.anon_settings_changed()
+        # un Tor connecté (ou en train de se connecter) garde ses anciens ponts : on le coupe pour
+        # qu'il reparte avec les nouveaux
+        self.gui.controller.anon_settings_changed(TOR)
 
     def on_strict(self):
         on = bool(self.strict_switch.get())
@@ -339,8 +339,8 @@ class SettingsDialog(CTkToplevel):
         if text == self.settings.get("custom_proxy"):
             return
         self.settings.set("custom_proxy", text)
-        if notify and self.settings.get("anon_mode") == PROXY and self.gui.controller.network.active == PROXY:
-            self.gui.controller.anon_settings_changed()
+        if notify:
+            self.gui.controller.anon_settings_changed(PROXY)
 
     def test_proxy(self):
         self.save_proxy()

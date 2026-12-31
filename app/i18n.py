@@ -122,8 +122,9 @@ STRINGS = {
     "tip.folder": ("Ouvrir le dossier", "Open folder"),
 
     # --- erreurs de téléchargement ---
-    "err.tor_off": ("Tor n'est pas connecté. Active Tor puis réessaie (ce téléchargement a été demandé via Tor).",
-                    "Tor is not connected. Enable Tor and retry (this download was requested through Tor)."),
+    "err.tor_off": ("Tor n'est pas connecté. Active-le puis réessaie : ce qui a commencé par Tor ne continue "
+                    "jamais en direct.",
+                    "Tor is not connected. Turn it on and retry: what started through Tor never goes on directly."),
     "err.tor_blocked": ("{v} — {n} circuits Tor essayés : ce site bloque probablement les sorties Tor.",
                         "{v} — tried {n} Tor circuits: this site probably blocks Tor exits."),
     "search.tor_retry": ("Nouvel essai par un autre circuit Tor ({i}/{n})…",
@@ -140,8 +141,10 @@ STRINGS = {
                                 "Try again later, or without Tor."),
     "err.unavailable": ("Vidéo inaccessible : {v}", "Video not accessible: {v}"),
     "err.unreachable": ("Site introuvable : vérifie l'adresse du lien.", "Site not found: check the link's address."),
-    "err.proxy_off": ("Ton proxy n'est pas connecté. Active-le puis réessaie (ce téléchargement a été demandé via le proxy).",
-                      "Your proxy is not connected. Enable it and retry (this download was requested through the proxy)."),
+    "err.proxy_off": ("Ton proxy n'est pas connecté. Active-le puis réessaie : ce qui a commencé par le proxy ne "
+                      "continue jamais en direct.",
+                      "Your proxy is not connected. Turn it on and retry: what started through the proxy never goes "
+                      "on directly."),
     "err.ffmpeg": ("ffmpeg est introuvable : impossible de fusionner ou convertir.",
                    "ffmpeg not found: cannot merge or convert."),
     "err.encoder": ("Ce ffmpeg ne sait pas encoder en H.264 (libx264 absent).",
@@ -209,7 +212,10 @@ STRINGS = {
                             "A Tor started by a previous Glane session is still running. Close “tor” in the Task "
                             "Manager (or restart the computer), then try again."),
     "tor.cancelled": ("Connexion à Tor annulée.", "Tor connection cancelled."),
-    "tor.stopped": ("Tor s'est arrêté de façon inattendue.", "Tor stopped unexpectedly."),
+    "tor.stopped": ("Tor s'est arrêté tout seul : connexion directe tant qu'il n'est pas réactivé.",
+                    "Tor stopped by itself: direct connection until you turn it back on."),
+    "tor.stopped_strict": ("Tor s'est arrêté tout seul : plus rien ne se connecte (mode strict).",
+                           "Tor stopped by itself: nothing connects any more (strict mode)."),
 
     # --- proxy de l'utilisateur ---
     "proxy.label": ("Proxy", "Proxy"),

@@ -127,6 +127,20 @@ def find_pt_config():
     return None
 
 
+def replace(source, target, attempts=15, pause=0.2):
+    """
+    os.replace, en insistant un peu : sous Windows, un antivirus (ou l'indexation) garde un
+    instant les fichiers qui viennent d'être écrits, et les déplacer est alors refusé.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return os.replace(source, target)
+        except PermissionError:
+            if attempt == attempts or sys.platform != "win32":
+                raise
+            time.sleep(pause)
+
+
 def open_in_file_manager(path):
     """Ouvre le dossier (en sélectionnant le fichier si possible)."""
     import subprocess

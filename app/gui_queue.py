@@ -112,6 +112,15 @@ class QueuePanel(CTkFrame):
         theme.update(self.resume_all, state="normal" if counts.get(PAUSED) or counts.get(ERROR) else "disabled")
         theme.update(self.clear, state="normal" if counts.get(DONE) else "disabled")
 
+    def request_missing_thumbnails(self):
+        """
+        Tor ou le proxy vient d'être connecté : redemande les miniatures des éléments prévus par
+        lui, refusées tant qu'il ne l'était pas (au démarrage, par exemple).
+        """
+        for row in self.rows.values():
+            if row.thumbnail_url and not row.has_thumbnail:
+                row.request_thumbnail()
+
     def on_resize(self, _event):
         """Le panneau a changé de largeur : les textes tronqués sont recalculés."""
         if self._resize_job:
@@ -188,7 +197,8 @@ class QueueRow(CTkFrame):
         self.item = item
         self.panel = panel
         self.rev = -1
-        self.thumbnail_url = None
+        self.thumbnail_url = None  # dernière miniature demandée
+        self.has_thumbnail = False
         self.action_kind = None
         self.grid_columnconfigure(1, weight=1)
 
@@ -263,11 +273,15 @@ class QueueRow(CTkFrame):
         self.remove.configure(state=busy)
 
         if item.thumbnail and item.thumbnail != self.thumbnail_url:
-            self.thumbnail_url = item.thumbnail
-            self.panel.gui.controller.request_thumbnail(item.thumbnail, item.via, THUMB_SIZE,
-                                                        self.set_thumbnail)
+            self.request_thumbnail()
+
+    def request_thumbnail(self):
+        self.thumbnail_url = self.item.thumbnail
+        self.panel.gui.controller.request_thumbnail(self.thumbnail_url, self.item.via, THUMB_SIZE,
+                                                    self.set_thumbnail)
 
     def set_thumbnail(self, image):
         if image is not None and self.winfo_exists():
             self._thumbnail = icons.thumbnail(image, THUMB_SIZE)
             self.thumb.configure(image=self._thumbnail)
+            self.has_thumbnail = True

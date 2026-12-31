@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 
 import pytest
@@ -142,6 +143,83 @@ def test_broken_runtime_falls_back_to_bundled(settings, pypi, monkeypatch):
             del sys.modules[name]
         sys.modules.update(saved)
 
+
+def test_update_keeps_the_version_in_use(settings, pypi, monkeypatch):
+    """
+    yt-dlp ouvre ses fichiers au fur et à mesure (un par site) : supprimer la version chargée
+    pendant que Glane tourne faisait échouer les recherches suivantes jusqu'au redémarrage.
+    """
+    import yt_dlp
+
+    def load(version):
+        folder = updater.runtime_dir() / f"yt-dlp-{version}"
+        monkeypatch.setattr(yt_dlp, "__file__", str(folder / "yt_dlp" / "__init__.py"))
+        monkeypatch.setattr(updater, "loaded_ytdlp_version", lambda: version)
+
+    def folders():
+        return sorted(entry.name for entry in updater.runtime_dir().iterdir() if entry.is_dir())
+
+    app_updater = updater.Updater(settings)
+    app_updater.install_ytdlp("2099.1.1")
+    load("2099.1.1")
+    app_updater.install_ytdlp("2099.2.2")
+    assert folders() == ["yt-dlp-2099.1.1", "yt-dlp-2099.2.2"]  # l'ancienne sert encore
+    app_updater.install_ytdlp("2099.3.3")
+    assert folders() == ["yt-dlp-2099.1.1", "yt-dlp-2099.3.3"]  # celle du milieu n'a jamais servi
+
+    load("2099.3.3")                                            # démarrage suivant
+    (updater.runtime_dir() / "yt-dlp-2099.4.4.tmp").mkdir()     # installation interrompue
+    app_updater.cleanup_ytdlp()
+    assert folders() == ["yt-dlp-2099.3.3"]
+
+
+def test_cleanup_without_any_downloaded_version(settings):
+    updater.Updater(settings).cleanup_ytdlp()  # premier lancement : pas de dossier, pas d'erreur
+    assert not updater.runtime_dir().exists()
+
+
+def test_installed_version_is_not_downloaded_again(settings, pypi):
+    """Une version déjà installée attend le prochain démarrage : elle n'est pas proposée à nouveau."""
+    from app.controller import Controller
+    from app.network import Network
+    from tests.test_network import FakeTor
+
+    app_updater = updater.Updater(settings)
+    app_updater.install_ytdlp("2099.1.1")
+    assert app_updater.check_ytdlp() is None and updater.pending_ytdlp_version() == "2099.1.1"
+    controller = Controller(RecordingGui(), None, None, Network(settings, FakeTor()), None, settings, app_updater)
+    assert controller._check_ytdlp_update([lambda: None]) == \
+        "yt-dlp 2099.1.1 installé — redémarre l'appli pour l'utiliser"
+    pypi["latest"] = "2099.2.2"                # une version encore plus récente, elle, est proposée
+    assert app_updater.check_ytdlp() == "2099.2.2"
+
+
+def test_two_updates_at_once(settings, pypi, monkeypatch):
+    """Vérification du démarrage et bouton des réglages en même temps : un seul téléchargement."""
+    downloads, errors = [], []
+    fake_get = net.http_get
+
+    def slow_get(url, **kwargs):
+        downloads.append(url)
+        time.sleep(0.1)
+        return fake_get(url, **kwargs)
+
+    def install():
+        try:
+            app_updater.install_ytdlp("2099.1.1")
+        except Exception as e:
+            errors.append(e)
+
+    monkeypatch.setattr(net, "http_get", slow_get)
+    app_updater = updater.Updater(settings)
+    threads = [threading.Thread(target=install) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert errors == []
+    assert len(downloads) == 2                 # yt-dlp et son composant, une seule fois
+    assert updater.pending_ytdlp_version() == "2099.1.1"
 
 
 # ------------------------------------------------------- mise à jour de l'appli
@@ -325,11 +403,6 @@ def test_ready_update_is_installed_on_closing(settings, monkeypatch, tmp_path):
             pass
 
     class Network:
-        active = None  # pas de Tor : mises à jour en direct
-
-        def current(self):
-            return None
-
         def disconnect(self):
             pass
 
@@ -338,7 +411,7 @@ def test_ready_update_is_installed_on_closing(settings, monkeypatch, tmp_path):
     controller.event_on_closing()
     assert launched == []  # rien de prêt : fermeture normale
 
-    controller._prepare_app_update({"version": "99.0.0", "url": "u", "installer": {}}, None)
+    controller._prepare_app_update({"version": "99.0.0", "url": "u", "installer": {}}, [lambda: None])
     shown = [args[0] for name, args in gui.calls if name == "show_app_update"]
     assert shown[-1]["installer_path"] == str(tmp_path / "setup.exe")
     assert any("50 %" in args[0] for name, args in gui.calls if name == "show_notice")

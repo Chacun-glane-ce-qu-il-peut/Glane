@@ -9,7 +9,7 @@ from app import paths, updater
 from app.downloader import PERMANENT_ERRORS, DownloadFailed, explain
 from app.i18n import t
 from app.net import NetError
-from app.network import TOR, Network, NetworkError, describe_proxy, normalize_proxy
+from app.network import TOR, Network, NetworkError, Superseded, describe_proxy, normalize_proxy
 from app.queue_manager import DownloadItem
 
 log = logging.getLogger(__name__)
@@ -18,6 +18,8 @@ THUMBNAIL_CACHE_SIZE = 400
 # Via Tor, GitHub et PyPI refusent ou limitent certaines sorties (partagées par beaucoup
 # d'utilisateurs) : une vérification de mise à jour essaie jusqu'à ce nombre de circuits.
 UPDATE_ATTEMPTS = 3
+# échecs ordinaires d'une mise à jour : réseau, disque, Tor ou proxy coupé en cours de route
+UPDATE_ERRORS = (NetError, DownloadFailed, OSError)
 
 
 class SearchCancelled(Exception):
@@ -38,8 +40,10 @@ class Controller:
         self.updates_waiting = False  # mode strict : vérification remise à la prochaine connexion
         self._app_update_lock = threading.Lock()
         self._active_search = None  # token de la recherche en cours (None : aucune)
+        self._connecting = None     # mode (Tor, proxy) en cours de connexion (thread du GUI seulement)
         self._thumbnails = {}     # (url, taille) -> image PIL
         self._thumbnail_jobs = queue.Queue()
+        self._thumbnail_lock = threading.Lock()
         threading.Thread(target=self._thumbnail_worker, daemon=True, name="thumbnails").start()
 
     def _thread(self, target, *args):
@@ -78,9 +82,7 @@ class Controller:
         doubts = {}  # vérifications déjà faites pendant cette recherche
         for attempt, route in enumerate(routes, 1):
             self._check_cancel(token)
-            proxy = route()
-            if via is not None and not proxy:
-                raise DownloadFailed(t("err.tor_off" if via == TOR else "err.proxy_off"))
+            proxy = route()  # DownloadFailed si Tor ou le proxy a été coupé : jamais de suite en direct
             try:
                 return self.downloader.get_infos(url, proxy, playlist), via, proxy
             except DownloadFailed as e:
@@ -110,7 +112,7 @@ class Controller:
             # répond souvent « robot » sans même dire si la vidéo existe. On le lui demande
             # par un autre circuit (ou la même connexion hors Tor), à chaque échec tant que
             # la réponse n'est pas nette.
-            check_proxy = self.network.tor.new_circuit_url() if via == TOR else proxy
+            check_proxy = self.network.tor_circuit() if via == TOR else proxy
             doubts["youtube"] = self.downloader.youtube_video_exists(video_id, check_proxy)
             if doubts["youtube"] is False:
                 return t("err.not_found")
@@ -190,8 +192,9 @@ class Controller:
     # -------------------------------------------------------------- miniatures
     def _load_thumbnail(self, url, proxy, size):
         key = (url, size)
-        if key in self._thumbnails:
-            return self._thumbnails[key]
+        with self._thumbnail_lock:
+            if key in self._thumbnails:
+                return self._thumbnails[key]
         data = self.downloader.get_image(url, proxy)
         if not data:
             return None
@@ -200,9 +203,10 @@ class Controller:
         except Exception as e:  # image illisible
             log.info("Miniature illisible : %s", e)
             return None
-        if len(self._thumbnails) >= THUMBNAIL_CACHE_SIZE:
-            self._thumbnails.pop(next(iter(self._thumbnails)))
-        self._thumbnails[key] = image
+        with self._thumbnail_lock:  # la recherche et la file chargent des miniatures en même temps
+            if len(self._thumbnails) >= THUMBNAIL_CACHE_SIZE:
+                self._thumbnails.pop(next(iter(self._thumbnails)))
+            self._thumbnails[key] = image
         return image
 
     def request_thumbnail(self, url, via, size, callback):
@@ -211,65 +215,101 @@ class Controller:
 
     def _thumbnail_worker(self):
         while True:
-            url, via, size, callback = self._thumbnail_jobs.get()
-            proxy = self.network.proxy_for_thumbnail(via)
-            if proxy is False:
-                continue  # pas de requête en direct pour un élément demandé via Tor / le proxy
-            image = self._load_thumbnail(url, proxy, size)
-            if image is not None:
-                self.gui.call(callback, image)
+            job = self._thumbnail_jobs.get()
+            try:
+                self._handle_thumbnail(job)
+            except Exception:  # une miniature en échec ne doit pas empêcher les suivantes
+                log.exception("Erreur inattendue pendant le chargement d'une miniature")
+
+    def _handle_thumbnail(self, job):
+        url, via, size, callback = job
+        proxy = self.network.proxy_for_thumbnail(via)
+        if proxy is False:
+            return  # jamais en direct pour un élément demandé via Tor / le proxy : la file la redemandera
+        image = self._load_thumbnail(url, proxy, size)
+        if image is not None:
+            self.gui.call(callback, image)
 
     # ------------------------------------------------------ connexion anonyme
     def event_on_anon_switch(self, on):
-        self._thread(self._switch_anon, on)
+        self._connecting = self.network.mode if on else None
+        # le numéro est pris ici, dans l'ordre des clics : les threads, eux, démarrent quand ils peuvent
+        self._thread(self._switch_anon, on, self.network.new_request())
 
-    def _switch_anon(self, on):
-        status = lambda message, state: self.gui.call(self.gui.set_anon_status, message, state)
-        mode = self.network.mode
-        if not on:
-            self.network.disconnect()
-            status(self.off_status(), "off")
+    def _switch_anon(self, on, request=None):
+        request = request or self.network.new_request()
+        status = lambda message, state: self.gui.call(self._show_anon_status, request, message, state)
+        try:
+            if on:
+                status(self._connect_anon(request, status), "on")
+            else:
+                self.network.disconnect(request)
+                status(self.off_status(), "off")
+                return
+        except Superseded:
+            return  # connexion annulée ou réglages changés entre-temps : l'action suivante s'affiche
+        except NetworkError as e:
+            status(str(e), "error")
             return
+        except Exception as e:  # bug inattendu : l'interrupteur ne doit jamais rester bloqué
+            log.exception("Erreur inattendue pendant la connexion")
+            status(t("err.unknown", v=e), "error")
+            return
+        if self.updates_waiting and self.settings.get("auto_update"):
+            self.check_updates()  # mode strict : la vérification du démarrage, maintenant par Tor / le proxy
+
+    def _connect_anon(self, request, status):
+        """Active Tor ou le proxy (selon les réglages) et renvoie le message à afficher."""
+        mode = self.network.mode
 
         def progress(percent):
             if mode == TOR:
                 status(t("tor.bootstrap", v=percent) if percent is not None else t("tor.checking"), "busy")
 
         status(t("tor.starting" if mode == TOR else "proxy.connecting"), "busy")
-        try:
-            ip = self.network.connect(on_progress=progress)
-        except NetworkError as e:
-            status(str(e), "error")
-            return
-        if self.network.mode != mode:
-            # le mode a été changé dans les réglages pendant la connexion
-            self.network.disconnect()
-            status(t("set.anon.changed"), "off")
-            return
+        ip = self.network.connect(on_progress=progress, request=request)
         if mode == TOR:
-            status(self.tor_status(ip), "on")
-        else:
-            status(t("proxy.on", v=ip, p=describe_proxy(self.network.proxy_url)), "on")
-        if self.updates_waiting and self.settings.get("auto_update"):
-            self.check_updates()  # mode strict : la vérification du démarrage, maintenant par Tor / le proxy
+            return self.tor_status(ip)
+        return t("proxy.on", v=ip, p=describe_proxy(self.network.user_proxy()))
 
-    def anon_settings_changed(self):
-        """Mode ou adresse du proxy modifiés dans les réglages : on coupe la connexion en cours."""
-        was_connected = self.network.active is not None
-        if was_connected:
-            self._thread(self.network.disconnect)
-        message = t("set.anon.changed") if was_connected else self.off_status()
-        self.gui.set_anon_status(message, "off")
-        self.gui.refresh_anon_mode()
+    def _show_anon_status(self, request, message, state):
+        """
+        État d'une (dé)connexion, dans le thread du GUI. Celui d'une demande dépassée (annulée,
+        réglages modifiés...) n'est pas affiché : il contredirait la suivante.
+        """
+        if not self.network.is_current(request):
+            return
+        if state != "busy":
+            self._connecting = None
+        self.gui.set_anon_status(message, state)
+
+    def anon_settings_changed(self, mode=None):
+        """
+        Connexion modifiée dans les réglages : le choix entre Tor et le proxy (`mode` None), ou un
+        réglage de l'un des deux (pont de Tor, adresse du proxy). Si une connexion s'en servait,
+        ou était en train de se faire avec, elle est coupée : elle garderait l'ancien réglage.
+        """
+        used = self.network.active or self._connecting
+        if mode is None:
+            self.gui.refresh_anon_mode()
+        elif mode != used:
+            return  # servira à la prochaine connexion
+        if used:
+            self._connecting = None
+            self._thread(self.network.disconnect, self.network.new_request())
+        self.gui.set_anon_status(t("set.anon.changed") if used else self.off_status(), "off")
 
     def test_proxy(self, text, report):
         """Teste une adresse de proxy (réglages) ; report(message, ok) dans le thread du GUI."""
         def work():
             try:
-                ip = Network.check_proxy(normalize_proxy(text))
-                self.gui.call(report, t("set.proxy.ok", v=ip), True)
+                message, ok = t("set.proxy.ok", v=Network.check_proxy(normalize_proxy(text))), True
             except NetworkError as e:
-                self.gui.call(report, str(e), False)
+                message, ok = str(e), False
+            except Exception as e:  # bug inattendu : le bouton « Tester » ne doit jamais rester bloqué
+                log.exception("Erreur inattendue pendant le test du proxy")
+                message, ok = t("err.unknown", v=e), False
+            self.gui.call(report, message, ok)
         self._thread(work)
 
     def off_status(self):
@@ -278,7 +318,7 @@ class Controller:
 
     def strict_changed(self):
         """Mode strict activé / désactivé dans les réglages."""
-        if self.network.active is None:
+        if self.network.active is None and not self._connecting:
             self.gui.set_anon_status(self.off_status(), "off")
         if not self.network.strict and self.updates_waiting and self.settings.get("auto_update"):
             self.check_updates()  # plus de raison d'attendre une connexion
@@ -302,8 +342,9 @@ class Controller:
     def watch_network(self):
         """Appelé régulièrement par le GUI : détecte un Tor qui s'est arrêté tout seul."""
         if self.network.lost():
+            self._connecting = None
             self.network.disconnect()
-            self.gui.set_anon_status(t("tor.stopped"), "error")
+            self.gui.set_anon_status(t("tor.stopped_strict" if self.network.strict else "tor.stopped"), "error")
 
     # ---------------------------------------------------------- mises à jour
     def versions_text(self):
@@ -327,64 +368,85 @@ class Controller:
         self._thread(self._check_updates, manual, report)
 
     def _update_routes(self):
-        """Proxys à essayer pour les mises à jour : via Tor, un nouveau circuit (une autre sortie) à chaque essai."""
-        if self.network.active == TOR and self.network.tor.running:
-            return [self.network.tor.new_circuit_url for _ in range(UPDATE_ATTEMPTS)]
-        proxy = self.network.current()
-        return [lambda: proxy]
+        """
+        Proxys à essayer pour les mises à jour (voir Network.routes) : via Tor, un nouveau circuit
+        (une autre sortie) à chaque essai. Lève DownloadFailed en mode strict sans connexion.
+        """
+        return self.network.routes(UPDATE_ATTEMPTS, "strict.updates")[1]
 
     @staticmethod
     def _first_route_that_works(action, routes):
-        """(action(proxy), proxy) pour le premier proxy qui marche ; sinon relève la dernière erreur."""
-        error = None
-        for route in routes:
-            proxy = route()
+        """
+        (action(proxy), proxy) pour le premier proxy qui marche ; sinon relève la dernière erreur.
+        Une connexion coupée en cours de route est une erreur comme une autre : rien ne part en direct.
+        """
+        for attempt, route in enumerate(routes, 1):
             try:
+                proxy = route()
                 return action(proxy), proxy
-            except (NetError, OSError) as e:
-                error = e
+            except UPDATE_ERRORS as e:
+                if attempt == len(routes):
+                    raise
                 log.info("Mise à jour : échec par ce circuit (%s), essai suivant", e)
-        raise error
 
     def _check_updates(self, manual, report):
-        routes = self._update_routes()
-        messages, ok = [], True
-        try:
-            app_update, proxy = self._first_route_that_works(self.updater.check_app, routes)
-            if app_update and self.ready_update and self.ready_update["version"] == app_update["version"]:
-                messages.append(t("upd.app_ready", v=app_update["version"]))  # déjà téléchargée
-            elif app_update and self.updater.can_self_update(app_update):
-                # appli installée : on télécharge l'installeur sans attendre la suite
-                self._thread(self._prepare_app_update, app_update, proxy)
-                messages.append(t("upd.app_downloading", v=app_update["version"]))
-            elif app_update:
-                self.gui.call(self.gui.show_app_update, app_update)
-                messages.append(t("upd.app", v=app_update["version"]))
-        except NetError as e:
-            log.info("Vérification de mise à jour de l'appli impossible : %s", e)
-            messages.append(t("upd.failed", v=e))
-            ok = False
-        try:
-            version, proxy = self._first_route_that_works(self.updater.check_ytdlp, routes)
-            if version:
-                self.gui.call(self.gui.show_notice, t("upd.ytdlp_downloading", v=version), 0)
-                # d'abord par la sortie qui vient de marcher avec PyPI, puis d'autres
-                self._first_route_that_works(lambda p: self.updater.install_ytdlp(version, p),
-                                             [lambda: proxy, *routes])
-                self.gui.call(self.gui.show_notice, t("upd.ytdlp_done", v=version), 20000)
-                messages.append(t("upd.ytdlp_done", v=version))
-        except (NetError, OSError) as e:
-            log.info("Mise à jour de yt-dlp impossible : %s", e)
-            self.gui.call(self.gui.clear_notice)
-            messages.append(t("upd.failed", v=e))
-            ok = False
+        messages, ok, routes = [], True, None
+        for check in (self._check_app_update, self._check_ytdlp_update):
+            try:
+                # choisies une fois pour toutes : commencée par Tor, la vérification ne finit pas en direct
+                routes = routes or self._update_routes()
+                message = check(routes)
+            except Exception as e:
+                if not isinstance(e, UPDATE_ERRORS):  # bug inattendu : on le dit au lieu de rester bloqué
+                    log.exception("Erreur inattendue pendant la vérification des mises à jour")
+                log.info("Vérification ou mise à jour impossible : %s", e)
+                message, ok = t("upd.failed", v=e), False
+            if message and message not in messages:  # même panne pour les deux : une seule ligne
+                messages.append(message)
         if report:
             self.gui.call(report, "\n".join(messages) or t("upd.none"), ok)
 
-    def _prepare_app_update(self, update, proxy):
+    def _check_app_update(self, routes):
+        """Cherche une nouvelle version de Glane. Renvoie le message pour l'utilisateur, None si rien de neuf."""
+        update, proxy = self._first_route_that_works(self.updater.check_app, routes)
+        if not update:
+            return None
+        version = update["version"]
+        if self.ready_update and self.ready_update["version"] == version:
+            return t("upd.app_ready", v=version)  # déjà téléchargée
+        if self.updater.can_self_update(update):
+            # appli installée : on télécharge l'installeur sans attendre la suite
+            self._thread(self._prepare_app_update, update, self._starting_with(proxy, routes))
+            return t("upd.app_downloading", v=version)
+        self.gui.call(self.gui.show_app_update, update)
+        return t("upd.app", v=version)
+
+    def _check_ytdlp_update(self, routes):
+        """Cherche et installe une nouvelle version de yt-dlp. Renvoie le message pour l'utilisateur, ou None."""
+        version, proxy = self._first_route_that_works(self.updater.check_ytdlp, routes)
+        if not version:
+            installed = updater.pending_ytdlp_version()  # déjà installée, mais pas encore utilisée
+            return t("upd.ytdlp_done", v=installed) if installed else None
+        self.gui.call(self.gui.show_notice, t("upd.ytdlp_downloading", v=version), 0)
+        try:
+            self._first_route_that_works(lambda p: self.updater.install_ytdlp(version, p),
+                                         self._starting_with(proxy, routes))
+        except Exception:
+            self.gui.call(self.gui.clear_notice)
+            raise
+        self.gui.call(self.gui.show_notice, t("upd.ytdlp_done", v=version), 20000)
+        return t("upd.ytdlp_done", v=version)
+
+    @staticmethod
+    def _starting_with(proxy, routes):
+        """`routes`, en commençant par la sortie Tor (ou le proxy) qui vient de marcher."""
+        return [lambda: proxy, *routes] if proxy else routes
+
+    def _prepare_app_update(self, update, routes):
         """
-        Télécharge l'installeur de la nouvelle version en arrière-plan. Une fois prêt, la
-        barre d'état propose de redémarrer ; sinon il s'installera à la fermeture.
+        Télécharge l'installeur de la nouvelle version en arrière-plan, par les proxys `routes`
+        (voir _update_routes). Une fois prêt, la barre d'état propose de redémarrer ; sinon il
+        s'installera à la fermeture.
         En cas d'échec, on revient au lien vers la page de la release.
         """
         version = update["version"]
@@ -403,12 +465,11 @@ class Controller:
 
         try:
             self.gui.call(self.gui.show_notice, t("upd.app_downloading", v=version), 0)
-            # par la sortie qui a marché pour la vérification, puis d'autres si besoin (Tor)
-            routes = [lambda: proxy, *self._update_routes()[1:]]
             path, _ = self._first_route_that_works(
                 lambda p: self.updater.download_installer(update, p, on_progress=progress), routes)
-        except (NetError, OSError) as e:
-            log.warning("Téléchargement de Glane %s impossible : %s", version, e)
+        except Exception as e:
+            log.warning("Téléchargement de Glane %s impossible : %s", version, e,
+                        exc_info=not isinstance(e, UPDATE_ERRORS))
             self.gui.call(self.gui.clear_notice)
             self.gui.call(self.gui.show_app_update, update)
             return
@@ -436,6 +497,7 @@ class Controller:
             self.gui.show_notice(t("upd.app_installed", v=self.settings.version), 15000)
         self.gui.refresh_anon_mode()
         self.gui.set_anon_status(self.off_status(), "off")
+        self._thread(self.updater.cleanup_ytdlp)
         if self.settings.get("auto_update"):
             self.check_updates()
 

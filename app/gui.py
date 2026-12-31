@@ -484,10 +484,15 @@ class GUI:
                 combo.configure(state="normal")
                 combo.set("")
             combo.configure(state=state)
-        self.download_button.configure(state="normal" if enabled else "disabled")
         if not enabled:
             self.selected_leaf = None
             self.format_hint.configure(text="")
+        self.update_download_button()
+
+    def update_download_button(self):
+        """Pendant la connexion à Tor (ou au proxy), il attend : demandé maintenant, ça partirait en direct."""
+        ready = self.selected_leaf is not None and not self.tor_busy
+        self.download_button.configure(state="normal" if ready else "disabled")
 
     def fill_combo(self, combo, nodes, selected):
         """Remplit une liste avec les labels des nœuds et renvoie le dictionnaire label -> nœud."""
@@ -557,7 +562,7 @@ class GUI:
     # Téléchargement
     # ------------------------------------------------------------------
     def on_click_download(self):
-        if not self.video_info or not self.selected_leaf:
+        if not self.video_info or not self.selected_leaf or self.tor_busy:
             return
         count = self.controller.event_on_download(self.video_info, dict(self.selected_leaf.spec))
         if count:
@@ -718,9 +723,10 @@ class GUI:
         self.anon_switch.configure(text=t(f"{self.controller.network.mode}.label"))
 
     def on_anon_switch(self):
+        # l'interrupteur reste utilisable pendant la connexion : le couper l'annule
         self.tor_busy = True
-        self.anon_switch.configure(state="disabled")
         self.update_search_button()
+        self.update_download_button()
         self.controller.event_on_anon_switch(bool(self.anon_switch.get()))
 
     def set_anon_exit_ip(self, message):
@@ -737,12 +743,13 @@ class GUI:
         if state == "busy":
             return
         self.tor_busy = False
-        self.anon_switch.configure(state="normal")
         if state == "on":
             self.anon_switch.select()
+            self.queue_panel.request_missing_thumbnails()
         else:
             self.anon_switch.deselect()
         self.update_search_button()
+        self.update_download_button()
 
     # ------------------------------------------------------------------
     # Réglages et fermeture
