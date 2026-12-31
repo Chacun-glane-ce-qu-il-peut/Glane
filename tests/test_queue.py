@@ -319,7 +319,8 @@ def test_queue_is_saved_whatever_it_contains(tmp_path):
     item, = make_items(1, tmp_path)
     item.title, item.thumbnail = "Été 😀", "http://x/\ud83d.jpg"
     queue.add(item)
-    assert wait_for(lambda: item.state == DONE and not item.thread)
+    assert wait_for(lambda: item.state == DONE)
+    queue.shutdown()  # attend la fin de l'enregistrement
     saved, = make_queue(tmp_path).snapshot()
     assert (saved.title, saved.thumbnail, saved.state) == (item.title, item.thumbnail, DONE)
 
