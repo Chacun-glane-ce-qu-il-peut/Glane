@@ -142,20 +142,27 @@ def replace(source, target, attempts=15, pause=0.2):
 
 
 def open_in_file_manager(path):
-    """Ouvre le dossier (en sélectionnant le fichier si possible)."""
+    """
+    Ouvre le dossier, en sélectionnant le fichier si possible. Fichier déplacé ou supprimé entre-temps :
+    seulement son dossier. Renvoie False si lui non plus n'existe plus.
+    """
     import subprocess
 
     path = os.path.abspath(path)
+    folder = path if os.path.isdir(path) else os.path.dirname(path)
+    if not os.path.isdir(folder):
+        return False
     try:
         if sys.platform == "win32":
             if os.path.isfile(path):
-                subprocess.Popen(["explorer", "/select,", path])
+                # chemin toujours entre guillemets : l'explorateur s'arrêterait à la première virgule
+                subprocess.Popen(f'explorer /select,"{path}"')
             else:
-                os.startfile(path)  # type: ignore[attr-defined]
+                os.startfile(folder)  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", path] if os.path.isfile(path) else ["open", path])
+            subprocess.Popen(["open", "-R", path] if os.path.isfile(path) else ["open", folder])
         else:
-            folder = path if os.path.isdir(path) else os.path.dirname(path)
             subprocess.Popen(["xdg-open", folder])
     except OSError:
         pass
+    return True

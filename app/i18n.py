@@ -157,6 +157,8 @@ STRINGS = {
                       "USB refusent aussi les fichiers de plus de 4 Go.)",
                       "Not enough space: free some up or change the folder, then retry. (Some USB sticks also refuse "
                       "files larger than 4 GB.)"),
+    "err.folder_missing": ("Dossier introuvable (déplacé, supprimé ou disque débranché ?)",
+                           "Folder not found (moved, deleted or drive unplugged?)"),
     "err.page_changed": ("Cette page a changé depuis la recherche : refais une recherche.",
                          "This page has changed since the search: search again."),
     "err.bypasses_proxy": ("Bloqué pour ne pas révéler ton adresse IP : ce lien utilise un protocole (FTP, RTMP…) "

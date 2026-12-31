@@ -410,6 +410,8 @@ def test_ready_update_is_installed_on_closing(settings, monkeypatch, tmp_path):
     controller = Controller(gui, None, None, Network(), Queue(), settings, FakeUpdater(tmp_path / "setup.exe"))
     controller.event_on_closing()
     assert launched == []  # rien de prêt : fermeture normale
+    assert controller.relaunch_after_update() is False     # relancé à ce moment-là : il s'ouvre lui-même
+    controller._reopen = False
 
     controller._prepare_app_update({"version": "99.0.0", "url": "u", "installer": {}}, [lambda: None])
     shown = [args[0] for name, args in gui.calls if name == "show_app_update"]
@@ -418,5 +420,8 @@ def test_ready_update_is_installed_on_closing(settings, monkeypatch, tmp_path):
 
     controller.event_on_closing(restart_for_update=True)   # clic sur « redémarrer »
     controller.event_on_closing()                          # simple fermeture
+    assert controller.relaunch_after_update()              # Glane relancé pendant qu'il se ferme :
+    controller.event_on_closing()                          # ...l'installeur le rouvrira
     assert launched == [(str(tmp_path / "setup.exe"), "99.0.0", True),
-                        (str(tmp_path / "setup.exe"), "99.0.0", False)]
+                        (str(tmp_path / "setup.exe"), "99.0.0", False),
+                        (str(tmp_path / "setup.exe"), "99.0.0", True)]

@@ -37,6 +37,7 @@ class Controller:
         self.updater = app_updater
 
         self.ready_update = None    # nouvelle version téléchargée, installée à la fermeture
+        self._reopen = False        # Glane a été relancé pendant qu'il se fermait
         self.updates_waiting = False  # mode strict : vérification remise à la prochaine connexion
         self._app_update_lock = threading.Lock()
         self._active_search = None  # token de la recherche en cours (None : aucune)
@@ -185,7 +186,8 @@ class Controller:
         return len(items)
 
     def open_folder(self, item):
-        paths.open_in_file_manager(item.filepath or item.dest_dir)
+        if not paths.open_in_file_manager(item.filepath or item.dest_dir):
+            self.gui.show_notice(t("err.folder_missing"))
 
     def open_url(self, url):
         webbrowser.open(url)
@@ -480,6 +482,15 @@ class Controller:
         self.gui.call(self.gui.clear_notice)
         self.gui.call(self.gui.show_app_update, self.ready_update)
 
+    def relaunch_after_update(self):
+        """
+        Glane est relancé pendant qu'il se ferme. Si une mise à jour va s'installer, il ne doit pas
+        s'ouvrir maintenant (l'installation attendrait) : c'est l'installeur qui le rouvrira.
+        Renvoie False s'il n'y a pas de mise à jour.
+        """
+        self._reopen = True
+        return self.ready_update is not None
+
     def _install_ready_update(self, relaunch):
         """Lance l'installeur téléchargé (l'appli doit se fermer juste après)."""
         update = self.ready_update
@@ -515,6 +526,6 @@ class Controller:
         # stop le tor lancé par l'appli (son tor.exe fait partie des fichiers remplacés)
         self.network.disconnect()
         stopped = time.monotonic()
-        self._install_ready_update(relaunch=restart_for_update)
+        self._install_ready_update(relaunch=restart_for_update or self._reopen)
         log.info("Fermeture : file en pause en %.1f s, Tor arrêté en %.1f s%s", paused - started,
                  stopped - paused, ", installeur lancé" if self.ready_update else "")

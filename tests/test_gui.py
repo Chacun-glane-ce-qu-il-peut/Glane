@@ -133,6 +133,94 @@ def test_thumbnails_wait_for_tor(gui, monkeypatch):
     wait_for(gui, lambda: not gui.queue_panel.rows)
 
 
+def paused_items(gui, count):
+    from app.queue_manager import PAUSED, DownloadItem
+
+    items = [DownloadItem(f"http://127.0.0.1/{i}", f"vidéo {i}", {"label": "MP4", "preset": "mp4", "kind": "video"},
+                          gui.settings.download_dir) for i in range(count)]
+    for item in items:
+        item.state = PAUSED
+    return items
+
+
+def test_big_list_does_not_freeze_the_window(gui, monkeypatch):
+    """Grosse playlist : le travail est fait par tranches, en commençant par les lignes que l'on voit."""
+    from app import gui_queue
+
+    panel, queue = gui.queue_panel, gui.controller.queue
+    gui.set_queue_visible(True)
+    gui.root.update()
+    assert not panel.rows and panel.empty.winfo_manager()
+    monkeypatch.setattr(gui_queue, "SLICE_SECONDS", 0)       # une seule ligne par tranche
+    items = paused_items(gui, 25)
+    queue.add(items)
+    panel.refresh()
+    assert len(panel.rows) == 1
+    wait_for(gui, lambda: len(panel.rows) == len(items))
+    assert not panel.empty.winfo_manager()
+    wait_for(gui, lambda: panel._refresh_job is None)
+    shown = sorted(panel.rows.values(), key=lambda row: row.winfo_y())
+    assert [row.item for row in shown] == items              # dans l'ordre de la file
+
+    monkeypatch.setattr(gui_queue, "SLICE_PAUSE", 100_000)   # la suite attendra : on regarde la 1re tranche
+    panel.list._parent_canvas.yview_moveto(1)                # l'utilisateur est descendu en bas de la liste
+    gui.root.update_idletasks()
+    for item in items:
+        item.rev += 1
+    panel.refresh()
+    fresh = [item for item in items if panel.rows[item.id].rev == item.rev]
+    assert len(fresh) == 1 and fresh[0] is not items[0] and panel.is_on_screen(panel.rows[fresh[0].id])
+
+    monkeypatch.undo()
+    for item in items:
+        queue.remove(item.id)
+    wait_for(gui, lambda: not panel.rows and panel.empty.winfo_manager())
+    gui.set_queue_visible(False)
+
+
+def test_list_opens_inside_the_screen(gui, monkeypatch):
+    """Fenêtre à droite de l'écran : elle se décale quand la liste s'ouvre, sinon ses boutons seraient dehors."""
+    from app import screen
+
+    monkeypatch.setattr(screen, "work_area", lambda window: (0, 0, 1600, 900))
+    gui.set_queue_visible(False)
+    gui.root.geometry("+800+20")
+    wait_for(gui, lambda: gui.root.winfo_x() == 800)
+    gui.set_queue_visible(True)
+    wait_for(gui, lambda: gui.root.winfo_x() == 1600 - 1220)
+    gui.set_queue_visible(False)                             # refermée : la fenêtre ne bouge plus
+    gui.root.update()
+    assert gui.root.winfo_x() == 1600 - 1220
+
+
+def test_maximized_window_is_restored_before_being_resized(gui, monkeypatch):
+    """Windows ignore la nouvelle taille d'une fenêtre agrandie : la liste s'ouvrirait en dehors."""
+    states = ["zoomed"]
+    monkeypatch.setattr(gui.root, "state", lambda new=None: states.append(new) if new else states[-1])
+    gui.set_queue_visible(not gui.queue_visible)
+    gui.set_queue_visible(not gui.queue_visible)
+    assert states == ["zoomed", "normal"]
+
+
+def test_relaunch_while_closing(gui, monkeypatch):
+    """Glane relancé : la fenêtre se montre, sauf s'il se ferme (la nouvelle instance s'ouvrira alors)."""
+    shown = []
+    monkeypatch.setattr(gui, "bring_to_front", lambda: shown.append(True))
+    assert gui.on_relaunch()
+    wait_for(gui, lambda: shown)
+    monkeypatch.setattr(gui, "_closing", True)
+    assert gui.on_relaunch() is False
+    gui.controller._reopen = False
+
+
+def test_missing_folder_is_explained(gui, tmp_path):
+    item = paused_items(gui, 1)[0]
+    item.filepath = str(tmp_path / "disque débranché" / "vidéo.mp4")
+    gui.controller.open_folder(item)
+    assert gui.status_label.cget("text").startswith("Dossier introuvable")
+    gui.clear_notice()
+
+
 def test_settings_connection_tab(gui, monkeypatch):
     """Onglet Connexion : ponts Tor, puis mode strict."""
     from app import bridges

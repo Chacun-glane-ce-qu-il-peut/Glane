@@ -136,7 +136,6 @@ class DownloadQueue:
         self.max_concurrent = max_concurrent
         self.store_path = store_path
         self.items = []
-        self.structure_rev = 0   # incrémenté quand la liste change (ajout / retrait)
         self._workers = []       # threads des téléchargements
         self._lock = threading.RLock()
         self._closing = False
@@ -167,7 +166,6 @@ class DownloadQueue:
             items = [items]
         with self._lock:
             self.items.extend(items)
-            self.structure_rev += 1
         self.save()
         self._schedule()
 
@@ -231,17 +229,13 @@ class DownloadQueue:
                 item.rev += 1
                 return
             self.items.remove(item)
-            self.structure_rev += 1
         if item.state != DONE:
             remove_temp_dir(item.dest_dir, item.id)
         self.save()
 
     def clear_done(self):
         with self._lock:
-            before = len(self.items)
             self.items = [item for item in self.items if item.state != DONE]
-            if len(self.items) != before:
-                self.structure_rev += 1
         self.save()
 
     def reschedule(self):
@@ -334,7 +328,6 @@ class DownloadQueue:
                 item.progress = 0.0
             if removed and item in self.items:
                 self.items.remove(item)
-                self.structure_rev += 1
             item.rev += 1
         if removed and item.state != DONE:
             remove_temp_dir(item.dest_dir, item.id)
@@ -373,7 +366,6 @@ class DownloadQueue:
             if item.live:
                 self._recover_recording(item)
             self.items.append(item)
-        self.structure_rev += 1
 
     @staticmethod
     def _recover_recording(item):

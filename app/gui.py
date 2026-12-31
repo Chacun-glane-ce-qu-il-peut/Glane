@@ -21,7 +21,7 @@ from customtkinter import (
 )
 from customtkinter.windows.widgets.scaling import ScalingTracker
 
-from app import icons, paths, theme
+from app import icons, paths, screen, theme
 from app.gui_queue import QueuePanel
 from app.gui_settings import SettingsDialog
 from app.i18n import t
@@ -31,7 +31,9 @@ log = logging.getLogger(__name__)
 
 MAIN_WIDTH = 720        # largeur de la partie principale
 QUEUE_WIDTH = 500       # largeur du panneau des téléchargements à l'ouverture
+QUEUE_MIN_WIDTH = 400
 HEIGHT = 670
+MIN_HEIGHT = 630        # en dessous, le bas serait coupé
 PAD = 22                # marge gauche / droite
 THUMBNAIL_SIZE = (304, 171)  # 16:9
 
@@ -50,6 +52,7 @@ class GUI:
         # Associer WM_DELETE_WINDOW à une méthode de nettoyage
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
         self.set_window_icon()
+        self.height = screen.fit_height(self.root, HEIGHT, MIN_HEIGHT)
 
         self.video_info = None       # infos de la dernière recherche
         self.tree = None             # arbre type -> format -> qualité
@@ -67,7 +70,7 @@ class GUI:
         self.create_widgets()  # Create the GUI widgets
         self.show_page("empty")
         self.set_options_enabled(False)
-        self.set_queue_visible(bool(settings.get("show_queue")), remember=False)
+        self.set_queue_visible(bool(settings.get("show_queue")), starting=True)
         self.root.after(30, self.process_ui_calls)
         self.root.after(300, self.tick)
 
@@ -309,10 +312,18 @@ class GUI:
     def run(self):
         self.root.mainloop()
 
-    def bring_to_front(self):
-        """Glane a été relancé alors qu'il était déjà ouvert : on montre la fenêtre existante."""
+    def on_relaunch(self):
+        """
+        Glane a été relancé alors qu'il est déjà ouvert (appelé depuis un autre thread) : on montre la
+        fenêtre existante. Renvoie False s'il est en train de se fermer : c'est alors à la nouvelle
+        instance de s'ouvrir.
+        """
         if self._closing:
-            return
+            return self.controller.relaunch_after_update()
+        self.call(self.bring_to_front)
+        return True
+
+    def bring_to_front(self):
         if self.root.state() in ("iconic", "withdrawn"):
             self.root.deiconify()
         self.root.lift()
@@ -595,29 +606,41 @@ class GUI:
     def toggle_queue(self):
         self.set_queue_visible(not self.queue_visible)
 
-    def set_queue_visible(self, visible, remember=True):
+    def set_queue_visible(self, visible, starting=False):
         """Affiche ou cache le panneau des téléchargements (la fenêtre s'élargit / se rétrécit)."""
-        scaling = ScalingTracker.get_window_scaling(self.root)
-        self.root.update_idletasks()
-        current_height = round(self.root.winfo_height() / scaling)
-        height = max(HEIGHT, current_height) if current_height > 1 else HEIGHT
+        changed = visible != self.queue_visible
+        self.queue_visible = visible
         if visible:
-            if not self.queue_visible:
-                self.queue_panel.grid(row=0, column=1, sticky="nsew")
-                self.root.minsize(MAIN_WIDTH + 400, HEIGHT)
-                self.root.resizable(True, True)
-                self.root.geometry(f"{MAIN_WIDTH + QUEUE_WIDTH}x{height}")
+            self.queue_panel.grid(row=0, column=1, sticky="nsew")
             if self.controller:
                 self.queue_panel.refresh()
         else:
             self.queue_panel.grid_remove()
-            self.root.minsize(MAIN_WIDTH, HEIGHT)
-            self.root.geometry(f"{MAIN_WIDTH}x{height}")
-            self.root.resizable(False, True)
-        self.queue_visible = visible
+        if changed or starting:
+            self.set_size(center=starting)
         self.queue_button.configure(fg_color=theme.HOVER if visible else "transparent")
-        if remember:
+        if not starting:
             self.settings.set("show_queue", visible)
+
+    def set_size(self, center=False):
+        """Taille de la fenêtre avec ou sans le panneau des téléchargements, sans dépasser de l'écran."""
+        if self.root.state() == "zoomed":
+            self.root.state("normal")  # agrandie, la fenêtre ignorerait sa nouvelle taille
+        self.root.update_idletasks()
+        scaling = ScalingTracker.get_window_scaling(self.root)
+        height = max(self.height, round(self.root.winfo_height() / scaling))
+        width = min_width = MAIN_WIDTH
+        if self.queue_visible:
+            left, _, right, _ = screen.work_area(self.root)
+            room = int((right - left) / scaling)
+            width = min(MAIN_WIDTH + QUEUE_WIDTH, room)
+            min_width = min(MAIN_WIDTH + QUEUE_MIN_WIDTH, room)
+        self.root.minsize(min_width, self.height)
+        self.root.resizable(self.queue_visible, True)
+        size = round(width * scaling), round(height * scaling)
+        old = self.root.winfo_x(), self.root.winfo_y()
+        new = screen.centered(self.root, *size) if center else screen.inside(self.root, *old, *size)
+        self.root.geometry(f"{width}x{height}" + ("+{}+{}".format(*new) if center or new != old else ""))
 
     def refresh_queue_summary(self):
         """Bouton "Téléchargements", barre de progression du bas et barre d'état."""

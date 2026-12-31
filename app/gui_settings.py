@@ -15,7 +15,7 @@ from customtkinter import (
     set_appearance_mode,
 )
 
-from app import bridges, paths, theme
+from app import bridges, paths, screen, theme
 from app.i18n import t
 from app.network import PROXY, TOR
 
@@ -223,9 +223,10 @@ class SettingsDialog(CTkToplevel):
 
     def center(self):
         root = self.gui.root
-        x = root.winfo_rootx() + max(0, (root.winfo_width() - self.winfo_width()) // 2)
-        y = root.winfo_rooty() + max(0, (root.winfo_height() - self.winfo_height()) // 3)
-        self.geometry(f"+{x}+{y}")
+        width, height = self.winfo_width(), self.winfo_height()
+        x = root.winfo_rootx() + max(0, (root.winfo_width() - width) // 2)
+        y = root.winfo_rooty() + max(0, (root.winfo_height() - height) // 3)
+        self.geometry("+{}+{}".format(*screen.inside(self, x, y, width, height)))
 
     # ----------------------------------------------------------- onglet Général
     def update_folder(self):
