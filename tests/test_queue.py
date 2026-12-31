@@ -1,4 +1,5 @@
 # Tests de la file d'attente avec un faux Downloader (pas de réseau, pas de ffmpeg)
+import json
 import threading
 import time
 
@@ -221,8 +222,6 @@ def test_removed_video_is_not_retried_on_other_circuits(tmp_path):
 
 
 def test_old_queue_file_with_use_tor_is_still_read(tmp_path):
-    import json
-
     (tmp_path / "queue.json").write_text(json.dumps([
         {"id": "a1", "url": "http://x/1", "title": "ancien", "spec": SPEC, "dest_dir": str(tmp_path),
          "use_tor": True, "state": "paused"},
@@ -231,3 +230,63 @@ def test_old_queue_file_with_use_tor_is_still_read(tmp_path):
     ]))
     queue = make_queue(tmp_path)
     assert [item.via for item in queue.snapshot()] == ["tor", None]
+
+
+def test_damaged_entries_do_not_lose_the_rest_of_the_queue(tmp_path):
+    good = {"id": "a1", "url": "http://x/1", "title": "bon", "spec": SPEC, "dest_dir": str(tmp_path), "state": "paused"}
+    (tmp_path / "queue.json").write_text(json.dumps([
+        good,
+        None, "texte", {"id": "a2"}, {**good, "url": 5}, {**good, "dest_dir": ""}, {**good, "spec": {"kind": "video"}},
+        {**good, "via": "autre"},                        # jamais « en direct » par défaut
+        {**good, "id": "../../a3", "title": 5, "state": "inconnu", "progress": "x", "downloaded": -4, "total": [],
+         "thumbnail": 3, "duration": "long", "error": None, "part": "x", "added": None},
+    ]))
+    queue = make_queue(tmp_path)
+    first, second = queue.snapshot()
+    assert (first.id, first.title) == ("a1", "bon")
+    assert "/" not in second.id and second.title == "http://x/1" and second.state == PAUSED
+    assert (second.progress, second.downloaded, second.total, second.duration, second.part) == (0.0, 0, None, None, None)
+    assert queue.counts()[PAUSED] == 2                   # l'interface compte les états : un état inconnu la bloquait
+    queue.resume_all()
+    assert wait_for(lambda: all(item.state == DONE for item in queue.snapshot()))
+
+
+def test_unreadable_queue_file(tmp_path):
+    for content in ("", "{", '{"a": 1}', "null"):
+        (tmp_path / "queue.json").write_text(content)
+        assert make_queue(tmp_path).snapshot() == []
+
+
+def test_pausing_everything_saves_the_queue_once(tmp_path, monkeypatch):
+    """Un enregistrement par élément : 30 s d'attente pour 1000 vidéos."""
+    queue = make_queue(tmp_path, FakeDownloader(step=0.05))
+    items = make_items(50, tmp_path)
+    queue.add(items)
+    assert wait_for(lambda: items[0].state == ACTIVE)
+    saves, save = [], queue.save
+    monkeypatch.setattr(queue, "save", lambda: (saves.append(1), save()))
+    queue.pause_all()
+    assert len(saves) == 1
+    assert wait_for(lambda: all(item.state == PAUSED for item in items))
+    saves.clear()
+    queue.resume_all()
+    assert len(saves) == 1 and items[0].state == ACTIVE
+    queue.pause_all()
+
+
+def test_attempts_follow_the_connection_actually_used(tmp_path):
+    """Mode strict : un élément prévu en direct passe finalement par Tor, et a droit aux 12 essais."""
+    class Blocked(FakeDownloader):
+        def download(self, item, proxy, cancel_event, on_update):
+            self.started.append(proxy)
+            raise DownloadFailed("HTTP Error 403: Forbidden")
+
+    def proxy_for(item):
+        item.via = "tor"
+        return "socks5h://a:x@127.0.0.1:9050"
+
+    queue = DownloadQueue(Blocked(), proxy_for=proxy_for, tor_attempts=4)
+    item = make_items(1, tmp_path)[0]
+    queue.add(item)
+    assert wait_for(lambda: item.state == ERROR)
+    assert len(queue.downloader.started) == 4 and "4 circuits" in item.error

@@ -105,26 +105,28 @@ def activate_runtime():
 
 def load_ytdlp():
     """
-    Importe yt-dlp (la version téléchargée si elle existe). Si cette version ne se
-    charge pas (téléchargement abîmé, incompatible avec l'exécutable...), on la
-    désactive et on revient à celle livrée avec l'appli : l'appli démarre toujours.
+    Importe yt-dlp (la version téléchargée si elle existe) et les modules de Glane qui
+    s'appuient dessus. Si cette version ne se charge pas (téléchargement abîmé, trop
+    différente de celle que Glane connaît...), on la désactive et on revient à celle
+    livrée avec l'appli : l'appli démarre toujours.
     """
     version = activate_runtime()
     try:
-        import yt_dlp  # noqa: F401
+        import app.downloader  # noqa: F401  (importe yt-dlp)
     except Exception:
         if version is None:
             raise
         log.exception("yt-dlp %s inutilisable, retour à la version embarquée", version)
         folder = str(runtime_dir() / str(_read_current().get("folder", "")))
         sys.path[:] = [entry for entry in sys.path if entry != folder]
-        for name in [name for name in sys.modules if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")]:
+        for name in [name for name in sys.modules if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")
+                     or name in ("app.downloader", "app.ydl")]:
             del sys.modules[name]
         try:
             os.remove(runtime_dir() / "current.json")
         except OSError:
             pass
-        import yt_dlp  # noqa: F401
+        import app.downloader  # noqa: F401
         version = None
     return version
 

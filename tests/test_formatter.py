@@ -149,3 +149,27 @@ def test_format_options():
     assert presets.format_options(presets.make_spec("video", "mkv"))["format_sort"][0] == "res"
     assert presets.target_ext(presets.make_spec("audio", "original")) is None
     assert presets.audio_quality(presets.make_spec("audio", "mp3", abr=320)) == 320
+
+
+def test_videos_sharing_the_same_page():
+    """Une page avec plusieurs vidéos : chacune est retrouvée par sa place dans la page."""
+    inline = lambda n, url="http://x/page": {"id": f"v{n}", "title": f"Vidéo {n}", "webpage_url": url}
+    infos = {"_type": "playlist", "id": "page", "original_url": "http://x/page?ref=1", "webpage_url": "http://x/page",
+             "entries": [inline(1), None, inline(3), inline(4, "http://x/seule"),
+                         {"_type": "url", "id": "v5", "url": "http://x/page"}]}
+    entries = Formatter().filter_infos(infos, playlist=True)["entries"]
+    assert [(entry["url"], entry["part"]) for entry in entries] == [
+        ("http://x/page?ref=1", {"index": 1, "id": "v1", "playlist": True}),
+        ("http://x/page?ref=1", {"index": 3, "id": "v3", "playlist": True}),   # les vidéos absentes comptent
+        ("http://x/seule", None),                                              # elle a son propre lien
+        ("http://x/page", None),
+    ]
+
+
+def test_video_in_several_parts():
+    infos = {"_type": "multi_video", "id": "x", "title": "Émission", "webpage_url": "http://x/1",
+             "entries": [{"id": "a", "title": "Partie 1", "webpage_url": "http://x/1", "formats": []},
+                         {"id": "b", "title": "Partie 2", "webpage_url": "http://x/1", "formats": []}]}
+    result = Formatter().filter_infos(infos)
+    assert result["type"] == "playlist"
+    assert [entry["part"]["index"] for entry in result["entries"]] == [1, 2]

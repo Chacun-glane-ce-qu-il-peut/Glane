@@ -5,10 +5,14 @@ import hashlib
 import json
 import logging
 import os
+import re
 
 log = logging.getLogger(__name__)
 
 USER_AGENT_HEADERS = {"Accept": "*/*"}
+# Seules adresses que yt-dlp sait faire passer par un proxy. Les autres (ftp://, rtmp://...) partaient
+# en direct, avec la vraie adresse IP, même quand Tor ou le proxy était connecté.
+PROXY_SCHEMES = ("http", "https", "ws", "wss")
 
 
 class NetError(Exception):
@@ -40,6 +44,19 @@ def tls_opts():
     return {}
 
 
+def bypasses_proxy(url):
+    """True si yt-dlp irait à cette adresse en direct, sans passer par le proxy."""
+    from yt_dlp.utils import sanitize_url  # corrige aussi les fautes courantes (httpss://)
+
+    match = re.match(r"\s*([a-z][a-z0-9+.-]*)://", sanitize_url(str(url or "")), re.IGNORECASE)
+    return bool(match) and match.group(1).lower() not in PROXY_SCHEMES
+
+
+def _check_url(url, proxy):
+    if proxy and bypasses_proxy(url):
+        raise NetError(f"{url.split(':')[0]}:// cannot go through the proxy")
+
+
 def _ydl_opts(proxy, timeout):
     opts = {"quiet": True, "no_warnings": True, "logger": _Quiet(), "socket_timeout": timeout, **tls_opts()}
     if proxy:
@@ -52,6 +69,7 @@ def http_get(url, proxy=None, timeout=20, max_bytes=64 * 1024 * 1024, headers=No
     from yt_dlp import YoutubeDL  # import tardif : voir updater.activate_runtime()
     from yt_dlp.networking import Request
 
+    _check_url(url, proxy)
     try:
         with YoutubeDL(_ydl_opts(proxy, timeout)) as ydl:
             response = ydl.urlopen(Request(url, headers=dict(headers or USER_AGENT_HEADERS)))
@@ -73,6 +91,7 @@ def http_download(url, path, proxy=None, timeout=60, max_bytes=1024 ** 3, header
     from yt_dlp import YoutubeDL
     from yt_dlp.networking import Request
 
+    _check_url(url, proxy)
     digest = hashlib.sha256()
     received = 0
     try:

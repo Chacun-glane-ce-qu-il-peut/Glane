@@ -32,6 +32,18 @@ from app.downloader import DownloadFailed, Downloader, classify_error, explain
     ("[generic] video: Unable to download webpage: HTTP Error 403: Forbidden", None),
     ("[generic] video: Unable to download webpage: HTTP Error 429: Too Many Requests", None),
     ("unable to download video data: HTTP Error 404: Not Found", None),  # fragment pendant le téléchargement
+    # réponses de Tor : elles ressemblent aux erreurs du disque, mais un autre circuit peut marcher
+    ("[generic] video: Unable to download webpage: [Errno 5] Connection refused", None),
+    ("[generic] video: Unable to download webpage: [Errno 2] connection not allowed by ruleset", None),
+    ("[generic] video: Unable to download webpage: [WinError 10013] An attempt was made to access a socket", None),
+    # pannes sur cet ordinateur : aucun circuit n'y changera rien
+    ("unable to write data: [Errno 28] No space left on device", "disk_full"),
+    ("Unable to download video: [Errno 28] No space left on device: 'video.mp4.part'", "disk_full"),
+    ("[WinError 112] Espace insuffisant sur le disque", "disk_full"),
+    ("unable to open for writing: [Errno 13] Permission denied: 'video.mp4.part'", "local"),
+    ("[WinError 21] Le périphérique n’est pas prêt: 'E:\\\\'", "local"),
+    ("[Errno 13] Permission denied: '/media/cle'", "local"),
+    ("Postprocessing: audio conversion failed: Conversion failed!", "local"),
 ])
 def test_classify_error(message, kind):
     assert classify_error(message)[0] == kind

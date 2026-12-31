@@ -53,6 +53,13 @@ PAGE = """<!DOCTYPE html>
 </body></html>
 """
 
+# un article avec deux vidéos : elles n'ont pas de lien à elles, seulement celui de la page
+ARTICLE = """<!DOCTYPE html>
+<html><head><title>Article</title></head><body>
+<video src="{base}/clip.mp4"></video><p>texte</p><video src="{base}/v_h264_360.mp4"></video>
+</body></html>
+"""
+
 FEED_ITEM = """    <item>
       <title>Épisode {n} : {name}</title>
       <enclosure url="{{base}}/clip.mp4?episode={n}" type="video/mp4"/>
@@ -95,6 +102,8 @@ def build_media(folder, duration=8):
     _ffmpeg("-i", out("v_h264_720.mp4"), "-frames:v", "1", "-q:v", "3", out("thumb.jpg"))
     with open(out("page.html"), "w", encoding="utf-8") as f:
         f.write(PAGE)
+    with open(out("article.html"), "w", encoding="utf-8") as f:
+        f.write(ARTICLE)
     names = ("Introduction", "Les formats", "La file d'attente", "Pause et reprise", "Conclusion")
     with open(out("feed.xml"), "w", encoding="utf-8") as f:
         f.write(FEED.format(items="".join(
@@ -170,6 +179,75 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
                         time.sleep(len(chunk) / rate)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+
+def build_live_segment(folder, duration=0.5):
+    """Un morceau de direct (MPEG-TS), que LiveServer répète sans fin."""
+    path = os.path.join(folder, "segment.ts")
+    _ffmpeg("-f", "lavfi", "-i", f"testsrc2=s=320x240:r=24:d={duration}", "-f", "lavfi", "-i", f"sine=d={duration}",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-f", "mpegts", path)
+    return path
+
+
+class LiveServer:
+    """
+    Faux direct : live.m3u8 (HLS, une playlist sans fin de morceaux) et stream.ts (un seul flux sans fin).
+    `frozen` : le serveur ne répond plus, comme quand le réseau se bloque.
+    """
+
+    def __init__(self, segment, duration=0.5):
+        with open(segment, "rb") as f:
+            data = f.read()
+        self.frozen = False
+        started = time.monotonic()
+        live = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                while live.frozen:
+                    time.sleep(0.05)
+                try:
+                    if self.path.startswith("/live.m3u8"):
+                        n = int((time.monotonic() - started) / duration)
+                        lines = [f"#EXT-X-DISCONTINUITY\n#EXTINF:{duration},\n{i}.ts\n" for i in range(n, n + 4)]
+                        self.reply("application/vnd.apple.mpegurl",
+                                   f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{n}\n"
+                                   f"{''.join(lines)}".encode())
+                    elif self.path.startswith("/stream.ts"):
+                        self.reply("video/mp2t", b"", length=False)
+                        while True:
+                            self.wfile.write(data)
+                            time.sleep(duration / 4)
+                    else:
+                        self.reply("video/mp2t", data)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+
+            def reply(self, kind, body, length=True):
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                if length:
+                    self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+
+    def url(self, name="live.m3u8"):
+        return f"http://127.0.0.1:{self.httpd.server_address[1]}/{name}"
+
+    def __enter__(self):
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self.frozen = False
+        self.httpd.shutdown()
+        self.httpd.server_close()
 
 
 class MediaServer:

@@ -129,7 +129,8 @@ class Controller:
         try:
             # Call the downloader to get video info
             infos, via, proxy = self._get_infos(url, playlist, token)
-            filtered_infos = self.formatter.filter_infos(infos)  # Filter the info to keep only the needed ones
+            # Filter the info to keep only the needed ones
+            filtered_infos = self.formatter.filter_infos(infos, playlist)
             if filtered_infos["type"] == "playlist" and not filtered_infos["entries"]:
                 raise DownloadFailed(t("search.empty_playlist"))
             if filtered_infos["type"] == "video" and not filtered_infos["formats"]:
@@ -173,7 +174,7 @@ class Controller:
         if infos["type"] == "playlist":
             items = [DownloadItem(entry["url"], entry["title"] or entry["url"], dict(spec), dest_dir,
                                   via=via, thumbnail=entry["thumbnail"], duration=entry["duration"],
-                                  keep_title=True)
+                                  keep_title=True, part=entry["part"])
                      for entry in infos["entries"]]
         else:
             items = [DownloadItem(infos["url"], infos["title"], dict(spec), dest_dir, via=via,

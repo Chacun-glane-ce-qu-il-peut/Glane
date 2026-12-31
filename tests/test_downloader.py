@@ -4,11 +4,13 @@ import json
 import os
 import subprocess
 import threading
+import time
 
 import pytest
+from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
 from app import presets
-from app.downloader import TEMP_DIR_NAME, Cancelled, Downloader, DownloadFailed
+from app.downloader import TEMP_DIR_NAME, Cancelled, Downloader, DownloadFailed, _Tracker, move_unique
 from app.formatter import Formatter
 from app.queue_manager import DownloadItem
 
@@ -215,3 +217,92 @@ def test_requires_ffmpeg_for_conversion(downloader, server, dest, monkeypatch):
     # sans ffmpeg, le fichier fourni par le site reste téléchargeable tel quel
     run = Run(downloader, DownloadItem(server.url("clip.mp4"), "x", video("direct"), dest))
     assert os.path.basename(run.path) == "clip.mp4"
+
+
+@pytest.mark.parametrize("page, spec, kept", [
+    ("clip.mp4", audio("mp3"), ["clip.mp4"]),
+    ("clip.mp4", video("mkv"), ["clip.mp4"]),
+    ("manifest.mpd", video("mp4", 720), ["manifest.fh264-720.mp4", "manifest.faac.m4a"]),
+])
+def test_pause_during_a_conversion(downloader, server, dest, monkeypatch, page, spec, kept):
+    """
+    La pause restait sans effet jusqu'à la fin de la conversion ; et une conversion interrompue
+    (Glane ou l'ordinateur arrêté) laissait un fichier tronqué, pris ensuite pour le résultat.
+    """
+    item = DownloadItem(server.url(page), "Clip", spec, dest)
+    cancel, timers = threading.Event(), []
+
+    def on_update(**fields):
+        if fields.get("phase") == "process" and not timers:
+            timers.append(threading.Timer(0.7, cancel.set))   # ffmpeg a déjà écrit une partie du fichier
+            timers[0].start()
+            timers.append(time.monotonic())
+
+    real = FFmpegPostProcessor.real_run_ffmpeg
+    with monkeypatch.context() as patch:
+        # « -re » : ffmpeg travaille à la vitesse de lecture, donc 6 s pour ces fichiers
+        patch.setattr(FFmpegPostProcessor, "real_run_ffmpeg", lambda self, inputs, outputs, **kwargs: real(
+            self, [(path, ["-re", *opts]) for path, opts in inputs], outputs, **kwargs))
+        with pytest.raises(Cancelled):
+            downloader.download(item, None, cancel, on_update)
+    assert time.monotonic() - timers[1] < 3
+    final = presets.target_ext(spec)
+    files = temp_files(dest, item)
+    assert set(kept) <= set(files)                                   # rien à télécharger de nouveau
+    assert not [name for name in files if name not in kept and name.endswith(final) and ".temp." not in name]
+
+    server.requests.clear()
+    path = Run(downloader, item).path                                # « Reprendre »
+    result = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                            capture_output=True, text=True, check=True)
+    assert path.endswith(final) and float(result.stdout) > 5.8       # le fichier entier
+    assert {name for name, _ in server.requests} <= {page}           # seulement la page, pas les vidéos
+    assert len(server.requests) <= 1
+    assert temp_files(dest, item) == []
+
+
+def test_page_with_several_videos(downloader, server, dest):
+    """Chaque élément de la file prenait toutes les vidéos de la page, et n'en montrait qu'une."""
+    infos = Formatter().filter_infos(downloader.get_infos(server.url("article.html")))
+    assert infos["type"] == "playlist" and len(infos["entries"]) == 2
+    items = [DownloadItem(entry["url"], entry["title"], video("mp4"), dest, keep_title=True, part=entry["part"])
+             for entry in infos["entries"]]
+    paths = [Run(downloader, item).path for item in items]
+    assert sorted(os.listdir(dest)) == sorted(os.path.basename(path) for path in paths) and len(set(paths)) == 2
+    assert [probe(path)[1] for path in paths] == [["h264", "aac"], ["h264"]]    # la première, puis la deuxième
+
+    # la page a changé : jamais une autre vidéo à la place de celle choisie
+    for part in ({**items[1].part, "id": "autre"}, {**items[1].part, "index": 5}):
+        item = DownloadItem(server.url("article.html"), "Autre titre", video("mp4"), dest, part=part)
+        with pytest.raises(DownloadFailed, match="a changé depuis la recherche"):
+            Run(downloader, item)
+
+
+def test_files_finished_together_are_never_overwritten(tmp_path):
+    """Deux téléchargements finis en même temps choisissaient le même nom : le second effaçait le premier."""
+    target = tmp_path / "videos"
+    target.mkdir()
+    for n in range(60):
+        sources = []
+        for worker in range(3):
+            source = tmp_path / str(worker) / f"video{n}.mp4"
+            source.parent.mkdir(exist_ok=True)
+            source.write_text(f"{n}-{worker}")
+            sources.append(str(source))
+        ready = threading.Barrier(3)
+        threads = [threading.Thread(target=lambda source=source: (ready.wait(), move_unique(source, str(target))))
+                   for source in sources]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    contents = {path.read_text() for path in target.iterdir()}
+    assert len(contents) == len(os.listdir(target)) == 180
+
+
+def test_progress_when_the_size_was_underestimated():
+    updates = []
+    tracker = _Tracker(lambda **fields: updates.append(fields), threading.Event(), threading.Event())
+    tracker.set_formats([{}])
+    tracker.progress_hook({"status": "downloading", "downloaded_bytes": 1200, "total_bytes_estimate": 1000, "speed": 100})
+    assert updates[-1]["progress"] == 1.0 and updates[-1]["eta"] == 0    # et non « reste -2 s »

@@ -35,6 +35,12 @@ def make_spec(kind, preset, height=None, abr=None, quality_label=""):
     return {"kind": kind, "preset": preset, "height": height, "abr": abr, "label": label}
 
 
+def is_valid(spec):
+    """Vrai pour une spec utilisable (celle lue dans queue.json peut être abîmée)."""
+    return (isinstance(spec, dict) and spec.get("kind") in ("video", "audio") and spec.get("preset") in PRESET_NAMES
+            and all(spec.get(key) is None or isinstance(spec[key], int) for key in ("height", "abr")))
+
+
 def format_options(spec):
     """Options yt-dlp de sélection des flux pour une spec."""
     preset = spec["preset"]

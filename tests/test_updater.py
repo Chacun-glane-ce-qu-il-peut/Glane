@@ -3,6 +3,7 @@ import hashlib
 import http.server
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -126,22 +127,21 @@ def test_unsafe_archive_is_rejected(settings, pypi):
     assert not (updater.runtime_dir().parent / "evil.py").exists()
 
 
-def test_broken_runtime_falls_back_to_bundled(settings, pypi, monkeypatch):
-    pypi["wheels"]["yt-dlp"] = make_wheel({"yt_dlp/__init__.py": "raise ImportError('cassé')\n"})
+@pytest.mark.parametrize("files", [
+    {"yt_dlp/__init__.py": "raise ImportError('cassé')\n"},
+    # elle se charge, mais Glane n'y retrouve pas ce dont il a besoin (yt-dlp réorganisé un jour)
+    {"yt_dlp/__init__.py": "class YoutubeDL: pass\n", "yt_dlp/version.py": "__version__ = '2099.01.01'\n"},
+])
+def test_unusable_runtime_falls_back_to_bundled(settings, pypi, files):
+    pypi["wheels"]["yt-dlp"] = make_wheel(files)
     updater.Updater(settings).install_ytdlp("2099.1.1")
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    saved = {name: module for name, module in sys.modules.items() if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")}
-    for name in saved:
-        del sys.modules[name]
-    try:
-        assert updater.load_ytdlp() is None          # la version cassée est abandonnée
-        import yt_dlp
-        assert hasattr(yt_dlp, "YoutubeDL")           # c'est bien la version normale qui est chargée
-        assert not (updater.runtime_dir() / "current.json").exists()
-    finally:
-        for name in [name for name in sys.modules if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")]:
-            del sys.modules[name]
-        sys.modules.update(saved)
+    # dans un autre processus, comme au démarrage de Glane : yt-dlp n'y est pas encore chargé
+    code = ("from app import updater; print(updater.load_ytdlp()); from app.downloader import Downloader; "
+            "from yt_dlp.version import __version__; print(__version__)")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert result.stdout.split() == ["None", updater.loaded_ytdlp_version()]     # la version livrée avec Glane
+    assert not (updater.runtime_dir() / "current.json").exists()
 
 
 def test_update_keeps_the_version_in_use(settings, pypi, monkeypatch):

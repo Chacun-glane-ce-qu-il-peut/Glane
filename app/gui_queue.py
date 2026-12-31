@@ -162,6 +162,10 @@ class QueuePanel(CTkFrame):
             return t("state.pausing")
         if item.request == "remove":
             return t("state.removing")
+        if item.live and item.phase == "download":
+            if item.request == "finish":
+                return t("state.finishing")
+            return f"{t('phase.recording')}  ·  {formatter.formate_size(item.downloaded or 0)}"
         if item.phase == "download":
             if detailed:
                 parts = [f"{t('phase.download')} {percent}" if item.progress is not None else t("phase.download")]
@@ -265,12 +269,16 @@ class QueueRow(CTkFrame):
         self.panel.gui.set_bar(self.bar, 1.0 if item.state == DONE else progress, color)
 
         kind = {ACTIVE: "pause", QUEUED: "pause", PAUSED: "play", ERROR: "retry", DONE: "folder"}[item.state]
+        busy = bool(item.request)
+        if item.state == ACTIVE and item.live:
+            # un direct ne se reprend pas : on arrête l'enregistrement, et le fichier est gardé
+            kind = "stop"
+            busy = busy or item.phase == "process"
         if kind != self.action_kind:
             self.action_kind = kind
             self.action.configure(image=icons.icon(kind, 16))
-        busy = "disabled" if item.request else "normal"
-        self.action.configure(state=busy)
-        self.remove.configure(state=busy)
+        self.action.configure(state="disabled" if busy else "normal")
+        self.remove.configure(state="disabled" if item.request in ("pause", "remove") else "normal")
 
         if item.thumbnail and item.thumbnail != self.thumbnail_url:
             self.request_thumbnail()

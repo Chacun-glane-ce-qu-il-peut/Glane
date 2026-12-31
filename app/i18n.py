@@ -102,10 +102,12 @@ STRINGS = {
     "state.done_size": ("Terminé · {v}", "Done · {v}"),
     "state.error": ("Erreur : {v}", "Error: {v}"),
     "state.pausing": ("Mise en pause…", "Pausing…"),
+    "state.finishing": ("Fin de l'enregistrement…", "Ending the recording…"),
     "state.removing": ("Annulation…", "Cancelling…"),
     "state.interrupted": ("Interrompu · {v}", "Interrupted · {v}"),
     "phase.extract": ("Préparation…", "Preparing…"),
     "phase.download": ("Téléchargement", "Downloading"),
+    "phase.recording": ("Enregistrement du direct", "Recording live"),
     "phase.part": ("fichier {i}/{n}", "file {i}/{n}"),
     "phase.eta": ("reste {v}", "{v} left"),
     "step.merge": ("Fusion audio + vidéo…", "Merging audio + video…"),
@@ -151,6 +153,24 @@ STRINGS = {
                     "This ffmpeg build cannot encode H.264 (libx264 missing)."),
     "err.recode": ("Le réencodage ffmpeg a échoué : {v}", "ffmpeg re-encoding failed: {v}"),
     "err.no_file": ("Le fichier final est introuvable.", "The final file could not be found."),
+    "err.disk_full": ("Plus assez de place : libère de l'espace ou change de dossier, puis réessaie. (Certaines clés "
+                      "USB refusent aussi les fichiers de plus de 4 Go.)",
+                      "Not enough space: free some up or change the folder, then retry. (Some USB sticks also refuse "
+                      "files larger than 4 GB.)"),
+    "err.page_changed": ("Cette page a changé depuis la recherche : refais une recherche.",
+                         "This page has changed since the search: search again."),
+    "err.bypasses_proxy": ("Bloqué pour ne pas révéler ton adresse IP : ce lien utilise un protocole (FTP, RTMP…) "
+                           "qui ne passe ni par Tor ni par un proxy.",
+                           "Blocked so as not to reveal your IP address: this link uses a protocol (FTP, RTMP…) that "
+                           "goes neither through Tor nor through a proxy."),
+    "err.live_unsupported": ("Glane ne sait pas enregistrer ce type de direct.",
+                             "Glane cannot record this kind of live stream."),
+    "err.live_cut": ("Le direct a été coupé ({v}). Ce qui était enregistré est gardé : « {f} ». Réessaie pour "
+                     "enregistrer la suite.",
+                     "The live stream was cut off ({v}). What was recorded is kept: “{f}”. Retry to record what "
+                     "follows."),
+    "err.live_raw": ("L'enregistrement est gardé tel quel (« {f} »), mais n'a pas pu être converti : {v}",
+                     "The recording is kept as is (“{f}”), but could not be converted: {v}"),
     "err.ffmpeg_socks": ("Cette vidéo (un direct, par exemple) doit être téléchargée par ffmpeg, qui ne sait pas "
                          "passer par un proxy SOCKS : le téléchargement a été bloqué pour ne pas révéler ton "
                          "adresse IP. Utilise Tor ou un proxy HTTP pour cette vidéo.",
