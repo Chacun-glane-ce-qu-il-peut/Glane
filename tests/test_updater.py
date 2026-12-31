@@ -131,16 +131,25 @@ def test_unsafe_archive_is_rejected(settings, pypi):
     {"yt_dlp/__init__.py": "raise ImportError('cassé')\n"},
     # elle se charge, mais Glane n'y retrouve pas ce dont il a besoin (yt-dlp réorganisé un jour)
     {"yt_dlp/__init__.py": "class YoutubeDL: pass\n", "yt_dlp/version.py": "__version__ = '2099.01.01'\n"},
+    # pareil, mais l'échec n'arrive qu'à la fin : app.ydl, lui, s'est chargé avec cette version
+    {"yt_dlp/__init__.py": "class YoutubeDL: pass\n", "yt_dlp/version.py": "__version__ = '2099.01.01'\n",
+     "yt_dlp/networking/__init__.py": "", "yt_dlp/networking/exceptions.py": "class TransportError(Exception): pass\n",
+     "yt_dlp/postprocessor/__init__.py": "class FFmpegExtractAudioPP: pass\nclass FFmpegVideoRemuxerPP: pass\n"
+                                         "EmbedThumbnailPP = FFmpegMetadataPP = 'plus une classe'\n",
+     "yt_dlp/postprocessor/common.py": "class PostProcessor: pass\n",
+     "yt_dlp/postprocessor/ffmpeg.py": "class FFmpegPostProcessor: pass\n",
+     "yt_dlp/utils.py": "class DownloadCancelled(Exception): pass\nclass PostProcessingError(Exception): pass\n"
+                        "class Popen: pass\ndef prepend_extension(): pass\n"},
 ])
 def test_unusable_runtime_falls_back_to_bundled(settings, pypi, files):
     pypi["wheels"]["yt-dlp"] = make_wheel(files)
     updater.Updater(settings).install_ytdlp("2099.1.1")
     # dans un autre processus, comme au démarrage de Glane : yt-dlp n'y est pas encore chargé
-    code = ("from app import updater; print(updater.load_ytdlp()); from app.downloader import Downloader; "
-            "from yt_dlp.version import __version__; print(__version__)")
+    code = ("from app import updater; print(updater.load_ytdlp()); from app.downloader import ytdlp; import yt_dlp; "
+            "print(yt_dlp.version.__version__, issubclass(ytdlp.Ydl, yt_dlp.YoutubeDL))")
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                             cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    assert result.stdout.split() == ["None", updater.loaded_ytdlp_version()]     # la version livrée avec Glane
+    assert result.stdout.split() == ["None", updater.loaded_ytdlp_version(), "True"]  # la version livrée avec Glane
     assert not (updater.runtime_dir() / "current.json").exists()
 
 

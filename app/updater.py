@@ -122,6 +122,7 @@ def load_ytdlp():
         for name in [name for name in sys.modules if name.split(".")[0] in ("yt_dlp", "yt_dlp_ejs")
                      or name in ("app.downloader", "app.ydl")]:
             del sys.modules[name]
+        vars(sys.modules["app"]).pop("ydl", None)  # sinon « from app import ydl » redonnerait l'ancien module
         try:
             os.remove(runtime_dir() / "current.json")
         except OSError:
