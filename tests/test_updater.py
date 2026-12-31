@@ -133,7 +133,11 @@ def test_unsafe_archive_is_rejected(settings, pypi):
     {"yt_dlp/__init__.py": "class YoutubeDL: pass\n", "yt_dlp/version.py": "__version__ = '2099.01.01'\n"},
     # pareil, mais l'échec n'arrive qu'à la fin : app.ydl, lui, s'est chargé avec cette version
     {"yt_dlp/__init__.py": "class YoutubeDL: pass\n", "yt_dlp/version.py": "__version__ = '2099.01.01'\n",
-     "yt_dlp/networking/__init__.py": "", "yt_dlp/networking/exceptions.py": "class TransportError(Exception): pass\n",
+     "yt_dlp/networking/__init__.py": "class Request: pass\n",
+     "yt_dlp/networking/exceptions.py": "class TransportError(Exception): pass\nclass HTTPError(Exception): pass\n"
+                                        "class CertificateVerifyError(TransportError): pass\n",
+     "yt_dlp/downloader/__init__.py": "", "yt_dlp/downloader/http.py": "",
+     "yt_dlp/downloader/fragment.py": "class FragmentFD: pass\n",
      "yt_dlp/postprocessor/__init__.py": "class FFmpegExtractAudioPP: pass\nclass FFmpegVideoRemuxerPP: pass\n"
                                          "EmbedThumbnailPP = FFmpegMetadataPP = 'plus une classe'\n",
      "yt_dlp/postprocessor/common.py": "class PostProcessor: pass\n",

@@ -1,12 +1,13 @@
 # yt-dlp adapté à Glane : ce qu'il faut changer à l'intérieur de yt-dlp pour que Tor / le proxy soit
-# toujours respecté, que les programmes qu'il lance (ffmpeg...) puissent être arrêtés, et que rien
-# d'inhabituel dans les infos d'une vidéo ne fasse échouer le téléchargement.
+# toujours respecté, que les programmes qu'il lance (ffmpeg...) puissent être arrêtés, que les
+# téléchargements interrompus finissent entiers, et que rien d'inhabituel dans les infos d'une vidéo
+# ne fasse échouer le téléchargement.
 import contextlib
+import logging
 import os
 import threading
 
 from yt_dlp import YoutubeDL
-from yt_dlp.downloader import FileDownloader
 from yt_dlp.downloader import http as http_downloader
 from yt_dlp.downloader.fragment import FragmentFD
 from yt_dlp.networking import Request
@@ -16,6 +17,8 @@ from yt_dlp.utils import DownloadCancelled, Popen, prepend_extension
 
 from app import net, paths
 from app.i18n import t
+
+log = logging.getLogger(__name__)
 
 
 def without_half_emojis(value):
@@ -63,66 +66,79 @@ def network_error(error):
     return None
 
 
-# --------------------------------------------- reprise d'un fichier déjà complet
-# Une pause au moment où la fin d'un fichier (ou d'un morceau) arrive le laisse complet, mais sous son nom
-# de fichier partiel. À la reprise, le site répond qu'il n'y a rien après (erreur 416), et yt-dlp redemande
-# le fichier entier pour comparer les tailles... mais avec les mêmes en-têtes, partagés entre ses deux
-# demandes : encore 416, pour toujours. Une copie par demande suffit.
+# ------------------------------------------------- téléchargements interrompus
+MISSING_PIECES = 3    # morceaux qu'une vidéo peut ne pas avoir...
+MISSING_SHARE = 0.01  # ... ou part de ses morceaux, si elle est longue
+
+
 class _OwnHeadersRequest(Request):
     def __init__(self, url, data=None, headers=None, *args, **kwargs):
         super().__init__(url, data, headers and headers.copy(), *args, **kwargs)
 
 
-http_downloader.Request = _OwnHeadersRequest
+def _fix_complete_files():
+    """
+    Une pause au moment où la fin d'un fichier (ou d'un morceau) arrive le laisse complet, mais sous son nom
+    de fichier partiel. À la reprise, le site répond qu'il n'y a rien après (erreur 416), et yt-dlp redemande
+    le fichier entier pour comparer les tailles... mais avec les mêmes en-têtes, partagés entre ses deux
+    demandes : encore 416, pour toujours. Une copie par demande suffit.
+    """
+    http_downloader.Request = _OwnHeadersRequest
 
 
-# ------------------------------------------------- vidéos en morceaux (HLS, DASH)
-# Quand un morceau reste impossible à télécharger, yt-dlp s'en passe et continue : une coupure de
-# quelques secondes donnait une vidéo « terminée »... dont il manquait la moitié. Ici le téléchargement
-# s'arrête, et reprendra à ce morceau. Sauf si le site répond que ce morceau n'existe pas (le dernier est
-# parfois compté en trop) : on s'en passe, tant qu'il en manque très peu.
-MISSING_PIECES = 3
-MISSING_SHARE = 0.01
+def _fix_missing_pieces():
+    """
+    Vidéos en morceaux (HLS, DASH) : quand un morceau reste impossible à télécharger, yt-dlp s'en passe et
+    continue. Une coupure de quelques secondes donnait une vidéo « terminée »... dont il manquait la moitié.
+    Ici le téléchargement s'arrête, et reprendra à ce morceau. Sauf si le site répond que ce morceau
+    n'existe pas (le dernier est parfois compté en trop) : on s'en passe, tant qu'il en manque très peu.
+    """
+    read = FragmentFD._read_fragment
 
-_read_fragment = FragmentFD._read_fragment
+    def read_or_stop(self, ctx, *args, **kwargs):
+        content = read(self, ctx, *args, **kwargs)
+        if content is not None or ctx.get("live"):
+            return content
+        error = ctx.get("last_error")
+        ctx["missing"] = ctx.get("missing", 0) + 1
+        if (isinstance(error, HTTPError) and error.status == 404
+                and ctx["missing"] <= max(MISSING_PIECES, (ctx.get("total_frags") or 0) * MISSING_SHARE)):
+            return None
+        raise TransportError(f"piece {ctx.get('fragment_index')} not received ({error or 'connection lost'})")
 
-
-def _read_or_stop(self, ctx):
-    content = _read_fragment(self, ctx)
-    if content is not None or ctx.get("live"):
-        return content
-    error = ctx.get("last_error")
-    ctx["missing"] = ctx.get("missing", 0) + 1
-    if (isinstance(error, HTTPError) and error.status == 404
-            and ctx["missing"] <= max(MISSING_PIECES, (ctx.get("total_frags") or 0) * MISSING_SHARE)):
-        return None
-    raise TransportError(f"piece {ctx['fragment_index']} not received ({error or 'connection lost'})")
-
-
-FragmentFD._read_fragment = _read_or_stop
-
-# yt-dlp ne ferme le fichier que si tout s'est bien passé. Après une pause, un retrait ou une erreur, il
-# restait ouvert jusqu'à un prochain nettoyage de la mémoire : Windows refusait alors de lui donner son
-# nom à la fin de la reprise, ou de l'effacer.
-_prepare_frag_download = FragmentFD._prepare_frag_download
+    FragmentFD._read_fragment = read_or_stop
 
 
-def _prepare_and_note(self, ctx):
-    _prepare_frag_download(self, ctx)
-    self.__dict__.setdefault("opened", []).append(ctx["dest_stream"])
+def _fix_open_files():
+    """
+    Vidéos en morceaux : yt-dlp ne ferme le fichier que si tout s'est bien passé. Après une pause, un retrait
+    ou une erreur, il restait ouvert jusqu'à un prochain nettoyage de la mémoire : Windows refusait alors de
+    lui donner son nom à la fin de la reprise, ou de l'effacer.
+    """
+    prepare, download = FragmentFD._prepare_frag_download, FragmentFD.download
+
+    def prepare_and_note(self, ctx, *args, **kwargs):
+        prepare(self, ctx, *args, **kwargs)
+        self.__dict__.setdefault("opened", []).append(ctx.get("dest_stream"))
+
+    def download_and_close(self, *args, **kwargs):
+        try:
+            return download(self, *args, **kwargs)
+        finally:
+            for stream in filter(None, self.__dict__.pop("opened", ())):
+                with contextlib.suppress(OSError):  # disque plein : l'erreur est déjà connue
+                    stream.close()
+
+    FragmentFD._prepare_frag_download, FragmentFD.download = prepare_and_note, download_and_close
 
 
-def _download_and_close(self, *args, **kwargs):
+# Rien à voir avec la protection de l'adresse IP : si une future version de yt-dlp est trop différente, mieux
+# vaut s'en passer que de refuser cette version (voir load_ytdlp dans updater.py).
+for _fix in (_fix_complete_files, _fix_missing_pieces, _fix_open_files):
     try:
-        return FileDownloader.download(self, *args, **kwargs)
-    finally:
-        for stream in self.__dict__.pop("opened", ()):
-            with contextlib.suppress(OSError):  # disque plein : l'erreur est déjà connue
-                stream.close()
-
-
-FragmentFD._prepare_frag_download = _prepare_and_note
-FragmentFD.download = _download_and_close
+        _fix()
+    except AttributeError as e:
+        log.warning("yt-dlp a changé, sans %s : %s", _fix.__name__, e)
 
 
 # ------------------------------------------------- programmes lancés par yt-dlp

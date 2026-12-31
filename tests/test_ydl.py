@@ -4,6 +4,7 @@ import copy
 import http.server
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -22,6 +23,17 @@ from tests.test_ffmpeg_proxy import HOST, serve, socks_proxy
 from tests.test_formatter import fmt
 
 DEAD_PROXY = "socks5h://glane:x@127.0.0.1:9"  # aucun proxy n'écoute là : tout ce qui réussit est passé à côté
+
+
+def test_future_ytdlp_built_differently_is_still_used():
+    """Ces réparations de yt-dlp ne protègent pas l'adresse IP : elles ne doivent pas bloquer ses mises à jour."""
+    code = ("from yt_dlp.downloader.fragment import FragmentFD; read = FragmentFD._read_fragment\n"
+            "del FragmentFD._prepare_frag_download\n"
+            "from app import downloader; print(FragmentFD._read_fragment is not read)")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert result.stdout.strip() == "True"  # les autres sont faites quand même
+    assert "sans _fix_open_files" in result.stderr
 
 
 # ---------------------------------------------------- adresses qui ignorent le proxy
